@@ -28,6 +28,9 @@
 
 ## 出典とライセンス
 
+このサイトのコード（HTML、CSS、JavaScript、`tools/` のスクリプト）は MIT ライセンスです（`LICENSE`）。`data/` のファイルは、以下の配布元のデータやモデルから作ったもので、それぞれのライセンスに従います。
+
+
 - 写真と距離画像：J. Sturm ほか「TUM RGB-D Benchmark」freiburg1_room、freiburg2_pioneer_360（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）。`data/room-points.bin`、`data/hall-points.bin` と各JSONの点群・撮影位置は、これを本書のスクリプトで加工した改変物です。
 - 衛星の観測データ：出典 国土地理院ウェブサイト（https://terras.gsi.go.jp/）。RTKLIBの試験データに含まれる電子基準点の観測データを使い、`data/gnss-replay.json` の測位結果は TechBookStudio 編集部が加工して作成しました。
 - 機体モデル：MuJoCo Menagerie の Unitree Go2、unitree_rl_gym の G1 モデルと歩行方策（BSD-3-Clause, Copyright (c) Unitree Robotics）。全文は `data/robots/go2/LICENSE`、`data/robots/g1/LICENSE`、`data/LICENSE.unitree_rl_gym`。
