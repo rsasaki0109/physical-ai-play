@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>撮った部屋の地図の中で走る</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top"><a href="index.html">← 実習の一覧</a><strong>第4部 4.4　撮った部屋の地図の中で走らせる</strong></header>
+<main>
+<h1>撮った部屋の地図の中で走る</h1>
+<p class="lead">写真30枚と距離画像から作った部屋の点群地図で、二輪ロボットに机を回り込ませます。上から見た図をクリックすると、そこがゴールになります。右はロボットのカメラに映る画像で、地図の点から描いています。</p>
+<div class="controls">
+  <button class="primary" id="go">本と同じゴール（16枚目の写真の位置）へ</button>
+  <label><input type="checkbox" id="pan" checked> カメラの首振り（写真の向きに合わせる）</label>
+  <label>速さ <select id="speed"><option value="1">実時間</option><option value="3" selected>3倍</option><option value="8">8倍</option></select></label>
+</div>
+<div class="grid">
+  <div class="card"><h3>上から見た地図</h3><canvas id="top" width="720" height="640"></canvas>
+    <p class="legend"><i style="background:rgba(230,70,70,.6)"></i>通れないマス <i style="background:#2a6ee6"></i>計画 <i style="background:#ff4fae"></i>走った跡</p></div>
+  <div class="card"><h3>ロボットのカメラ</h3><canvas id="cam" width="640" height="480"></canvas>
+    <div class="stats">
+      <div class="stat"><b id="s-state">準備中</b><span>状態</span></div>
+      <div class="stat"><b id="s-dist">0.00 m</b><span>走った距離</span></div>
+      <div class="stat"><b id="s-err">—</b><span>ゴールとの差</span></div>
+      <div class="stat"><b id="s-clear">—</b><span>障害物との最小距離</span></div>
+    </div></div>
+</div>
+
+<h2>中でやっていること</h2>
+<ol>
+  <li>床から0.1〜1.3 mの高さに点がある5 cm角のマスと、写真を撮った人が歩いた場所から0.55 m以上離れたマスを、通れないマスにします（赤）。</li>
+  <li>4.2と同じ方法で、車体の半径＋8 cmより障害物に近づかない経路を探し、曲がり角だけを残します（青の破線）。</li>
+  <li>毎回ロボットの位置と向きを読み、次の曲がり角へ向かうように左右の車輪の速さを決めます。向きが大きくずれていると、その場で回ってから進みます。</li>
+  <li>10 cm進むごとに、高さ1.2 mのカメラから見た画像を地図の点で描きます。</li>
+</ol>
+<p>首振りを外すと、カメラは進む向きに固定されます。写真が向いていなかった方向は地図に色がないので、画面の大半が黒くなる場所があります。</p>
+<p class="note">本では車体をシミュレータRNEで動かし、32秒で3.76 m走りました。ここでは簡単な運動モデルなので、走る距離と時間は少し違います。地図は3 cm角に1点まで間引いています。</p>
+</main>
+<footer>写真と距離画像：J. Sturm ほか「TUM RGB-D Benchmark」freiburg1_room（CC BY 4.0）。点群地図は本書のスクリプトで作成した改変物。</footer>
+<script type="module">
+import { TopView, Rover, renderPoints, showImage, animate, fmt, dist, wrap, clamp } from './lib/core.js';
+import { loadRoom, mastCamera, panYaw, roomTop, SPEED, TURN } from './lib/room.js';
+const $ = id => document.getElementById(id);
+const room = await loadRoom();
+const top = roomTop(room, TopView, $('top'));
+const start = room.photos[20];
+const cam = $('cam');
+const c = room.info.camera, F = c.fx / 4, CW = 160, CH = 120;
+
+let rover, route = [], index = 0, trace = [], state = 'wait', goal = null, travelled = 0, lastShot = 0, minClear = Infinity;
+function begin(target) {
+  rover = new Rover(start[0], start[1], 0, room.boxes);
+  trace = [[rover.x, rover.y]]; travelled = 0; lastShot = -1; minClear = Infinity;
+  try { route = room.route(start, target); goal = target; index = 0; state = 'drive'; }
+  catch (e) { route = []; goal = target; state = 'fail'; $('s-state').textContent = e.message.includes('近すぎ') ? 'ゴールが障害物の近く' : '経路なし'; }
+  shoot();
+}
+function shoot() {
+  const yaw = $('pan').checked ? panYaw(room, rover.x, rover.y) : rover.yaw;
+  const img = renderPoints(room.cloud, mastCamera(room, rover.x, rover.y, yaw), CW, CH, F, { spread: 1, cx: c.cx / 4, cy: c.cy / 4 });
+  showImage(cam, img, CW, CH);
+}
+$('go').onclick = () => begin(room.goal);
+$('top').addEventListener('click', e => begin(top.eventWorld(e)));
+$('pan').onchange = () => rover && shoot();
+begin(room.goal);
+
+animate(() => {
+  const n = +$('speed').value;
+  for (let k = 0; k < n && state === 'drive'; k++) {
+    let v = 0, w = 0;
+    const [wx, wy] = route[index];
+    const dx = wx - rover.x, dy = wy - rover.y;
+    if (Math.hypot(dx, dy) < 0.05) {
+      if (index === route.length - 1) { state = 'done'; break; }
+      index++;
+    } else {
+      const error = wrap(Math.atan2(dy, dx) - rover.yaw);
+      v = SPEED * Math.max(0, Math.cos(error)) * Math.min(1, Math.hypot(dx, dy) / 0.2);
+      w = clamp(3 * error, -TURN, TURN);
+    }
+    rover.step(...rover.wheelSpeeds(v, w));
+    const last = trace[trace.length - 1];
+    travelled += Math.hypot(rover.x - last[0], rover.y - last[1]);
+    trace.push([rover.x, rover.y]);
+    minClear = Math.min(minClear, room.clearance([rover.x, rover.y]));
+    if (travelled - lastShot >= 0.1) { lastShot = travelled; shoot(); }
+    if (rover.time > 90) state = 'timeout';
+  }
+  top.restore();
+  if (route.length) top.line([[start[0], start[1]], ...route], '#2a6ee6', 3, [9, 6]);
+  top.line(trace, '#ff4fae', 3.5);
+  top.dot(start, '#59e0a7', 6);
+  if (goal) top.dot(goal, '#ff4fae', 6);
+  top.robot(rover.x, rover.y, rover.yaw, '#ffb020', 0.14);
+  $('s-dist').textContent = `${fmt(travelled)} m`;
+  if (goal) $('s-err').textContent = `${fmt(dist([rover.x, rover.y], goal), 3)} m`;
+  $('s-clear').textContent = isFinite(minClear) ? `${fmt(minClear)} m` : '—';
+  if (state !== 'fail') $('s-state').textContent = { drive: `走行中 ${fmt(rover.time, 1)} 秒`, done: `到着 ${fmt(rover.time, 1)} 秒`, timeout: '時間切れ', wait: '準備中' }[state];
+});
+</script>
+</body>
+</html>

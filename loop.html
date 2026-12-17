@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>見る・決める・動かす</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top"><a href="index.html">← 実習の一覧</a><strong>第0部・4.1・4.2　見る・決める・動かす</strong></header>
+<main>
+<h1>見る・決める・動かす</h1>
+<p class="lead">机のある小さな部屋で、二輪ロボットを床の好きな場所へ行かせます。ロボットは仮想のLiDARで周りを測り（見る）、測ってできた地図の上で経路を計画し（決める）、左右の車輪の速さを変えて経路をたどります（動かす）。</p>
+
+<div class="controls">
+  <label><input type="checkbox" id="see" checked> 見る（LiDARで地図を作る）</label>
+  <label><input type="checkbox" id="plan" checked> 決める（経路を計画する）</label>
+  <button id="move">机を動かす</button>
+  <button id="reset">最初から</button>
+</div>
+<canvas id="view" width="960" height="720" class="light"></canvas>
+<p class="legend"><i style="background:#7c8b9a"></i>本当の机と壁 <i style="background:#e05a5a"></i>LiDARで見つけた障害物 <i style="background:#2a6ee6"></i>計画した経路 <i style="background:#c0571b"></i>走った跡</p>
+<div class="stats">
+  <div class="stat"><b id="s-state">クリック待ち</b><span>状態</span></div>
+  <div class="stat"><b id="s-dist">0.00 m</b><span>走った距離</span></div>
+  <div class="stat"><b id="s-cells">0</b><span>見つけた障害物のマス</span></div>
+  <div class="stat"><b id="s-bumps">0</b><span>ぶつかっていた時間</span></div>
+</div>
+<p>床をクリックするとゴールになります。机の向こう側をクリックしてみてください。</p>
+
+<h2>試すこと</h2>
+<p>「見る」を外すと、ロボットは何もない部屋だと思って計画します。計画はマス目の上で道を探すので縦横の折れ線になり、机に当たるかどうかはゴールしだいです。机の真上の奥（上の壁の近く）をクリックすると、机を突き抜ける道を計画してぶつかります。「決める」を外すと、地図があってもゴールの方向へまっすぐ向かうだけになり、机の向こうのゴールでは机に当たります。三つがそろうと机を回り込めます。</p>
+<p>「机を動かす」を押すと、机の位置が変わります。ロボットは古い地図のまま計画を始め、LiDARで新しい机を見つけると計画し直します。</p>
+
+<h2>中でやっていること</h2>
+<p><b>見る</b>：LiDARは10°おきに36本の光を出し、2 m先までで最初に当たった点を返します。当たった点を含む10 cm角のマスを障害物にします。</p>
+<p><b>決める</b>：4.2の <code>navigate_room.py</code> と同じ方法です。障害物から「車体の半径＋8 cm」より離れたマスだけを通れることにし、出発点から通れるマスを順に調べてゴールまでの道を探します。見つけた道は曲がり角だけを残します。地図が変わるたびに計画し直します。</p>
+<p><b>動かす</b>：4.1の <code>room_drive.py</code> と同じく、次の曲がり角との向きのずれに比例して曲がり、ずれが大きいほど前進を遅くします。左右の車輪の速さはこの前進と旋回から決まります。</p>
+<p class="note">本ではシミュレータRNEで車体を動かしています。ここでは車輪が指令の速さに少し遅れて追いつくだけの簡単な運動モデルを使っているので、走る距離などの数値は本と少し違います。</p>
+</main>
+<footer>『自分が撮った場所でロボットが動くまで。 空間AI・フィジカルAI超入門』の実習ページ。部屋の寸法は本の <code>room-drive.json</code> と同じです。</footer>
+<script type="module">
+import { plan, wrap, clamp, Rover, TopView, animate, fmt } from './lib/core.js';
+
+const W = 3.2, H = 2.4, CELL = 0.1, RANGE = 2.0, RADIUS = 0.10;
+const walls = [[-1, -1, 0, H + 1], [W, -1, W + 1, H + 1], [-1, -1, W + 1, 0], [-1, H, W + 1, H + 1]];
+let desk = [1.2, 0.85, 2.0, 1.55];
+const canvas = document.getElementById('view');
+const top = new TopView(canvas, [-0.05, -0.05, W + 0.05, H + 0.05]);
+const $ = id => document.getElementById(id);
+
+let rover, seen, route, goal, trace, mode;
+function reset() {
+  rover = new Rover(0.4, 0.45, 0, [...walls, desk], { radius: RADIUS });
+  seen = new Set(); route = []; goal = null; trace = [[rover.x, rover.y]]; mode = 'wait';
+}
+reset();
+
+function rayHit(x, y, angle) {
+  // walk along the ray in 1 cm steps until a wall or the desk is met
+  for (let d = 0.02; d <= RANGE; d += 0.01) {
+    const px = x + d * Math.cos(angle), py = y + d * Math.sin(angle);
+    if (px <= 0 || py <= 0 || px >= W || py >= H) return [px, py, d];
+    if (px >= desk[0] && px <= desk[2] && py >= desk[1] && py <= desk[3]) return [px, py, d];
+  }
+  return null;
+}
+
+function look() {
+  const hits = [];
+  for (let k = 0; k < 36; k++) {
+    const a = rover.yaw + k * Math.PI / 18;
+    const hit = rayHit(rover.x, rover.y, a);
+    hits.push([a, hit]);
+    if (hit && $('see').checked) {
+      const c = `${Math.floor(hit[0] / CELL)},${Math.floor(hit[1] / CELL)}`;
+      if (!seen.has(c)) { seen.add(c); changed = true; }
+    }
+  }
+  return hits;
+}
+
+function knownBoxes() {
+  return [...seen].map(c => { const [i, j] = c.split(',').map(Number); return [i * CELL, j * CELL, (i + 1) * CELL, (j + 1) * CELL]; })
+    .filter(([x0, y0, x1, y1]) => x1 > 0.05 && y1 > 0.05 && x0 < W - 0.05 && y0 < H - 0.05);
+}
+
+let changed = false, index = 0;
+function replan() {
+  if (!goal) return;
+  if (!$('plan').checked) { route = [goal]; index = 0; return; }
+  try {
+    route = plan({ size_m: [W, H], radius_m: RADIUS, obstacles: knownBoxes() }, [rover.x, rover.y], goal);
+    index = 0; mode = 'drive';
+  } catch (e) { route = []; mode = 'fail'; $('s-state').textContent = '経路なし'; }
+}
+
+canvas.addEventListener('click', e => {
+  const p = top.eventWorld(e);
+  const m = RADIUS + 0.15;   // 壁際は計画で通れないマスになるので、ゴールにしない
+  if (p[0] < m || p[1] < m || p[0] > W - m || p[1] > H - m) return;
+  goal = p; mode = 'drive'; replan();
+});
+$('reset').onclick = () => reset();
+$('move').onclick = () => {
+  const x = 0.5 + Math.random() * (W - 1.6), y = 0.4 + Math.random() * (H - 1.3);
+  const w = 0.5 + Math.random() * 0.5, h = 0.4 + Math.random() * 0.4;
+  desk = [x, y, Math.min(W - 0.3, x + w), Math.min(H - 0.3, y + h)];
+  rover.boxes = [...walls, desk];
+};
+$('plan').onchange = () => replan();
+$('see').onchange = () => { if (!$('see').checked) seen.clear(); replan(); };
+
+let hits = [];
+animate(() => {
+  for (let s = 0; s < 3; s++) {   // 3 steps of 1/60 s per frame: a little faster than real time
+    if (Math.round(rover.time * 60) % 6 === 0) {   // 10 Hz: look, maybe replan, steer
+      hits = look();
+      if (changed) { changed = false; if (mode === 'drive') replan(); }
+    }
+    let v = 0, w = 0;
+    if (mode === 'drive' && route.length) {
+      while (index < route.length - 1 && Math.hypot(route[index][0] - rover.x, route[index][1] - rover.y) < 0.05) index++;
+      const [gx, gy] = route[index];
+      const error = Math.hypot(gx - rover.x, gy - rover.y);
+      if (index === route.length - 1 && error < 0.045) { mode = 'done'; }
+      else {
+        const heading = wrap(Math.atan2(gy - rover.y, gx - rover.x) - rover.yaw);
+        v = Math.min(0.25, error) * Math.max(0, Math.cos(heading));
+        w = clamp(3 * heading, -1.7, 1.7);
+      }
+    }
+    const before = rover.bumps;
+    rover.step(...rover.wheelSpeeds(v, w));
+    if (rover.bumps > before && mode === 'drive' && rover.bumps % 30 === 1) { /* keep pushing: it is stuck */ }
+    const last = trace[trace.length - 1];
+    if (Math.hypot(last[0] - rover.x, last[1] - rover.y) > 0.01) trace.push([rover.x, rover.y]);
+  }
+  draw();
+});
+
+function draw() {
+  const ctx = top.ctx;
+  ctx.fillStyle = '#f5f5ef'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  top.boxes([[0, 0, W, H]], [0, 0], '#fbfaf5');
+  ctx.strokeStyle = '#273a46'; ctx.lineWidth = 3;
+  const [a, b] = top.px([0, H]), [c, d] = top.px([W, 0]); ctx.strokeRect(a, b, c - a, d - b);
+  top.boxes([desk], [0, 0], '#7c8b9a');
+  top.boxes(knownBoxes(), [0, 0], 'rgba(224,90,90,.75)');
+  ctx.strokeStyle = 'rgba(224,90,90,.35)'; ctx.lineWidth = 1;
+  for (const [ang, hit] of hits) {
+    const end = hit ? [hit[0], hit[1]] : [rover.x + RANGE * Math.cos(ang), rover.y + RANGE * Math.sin(ang)];
+    top.line([[rover.x, rover.y], end], 'rgba(224,90,90,.3)', 1);
+  }
+  if (route.length) top.line([[rover.x, rover.y], ...route.slice(index)], '#2a6ee6', 3, [8, 6]);
+  top.line(trace, '#c0571b', 2.5);
+  if (goal) top.dot(goal, '#c0571b', 7);
+  top.robot(rover.x, rover.y, rover.yaw, '#ffb020', 0.11);
+  const len = trace.reduce((s, p, i) => i ? s + Math.hypot(p[0] - trace[i - 1][0], p[1] - trace[i - 1][1]) : 0, 0);
+  $('s-dist').textContent = `${fmt(len)} m`;
+  $('s-cells').textContent = seen.size;
+  $('s-bumps').textContent = rover.bumps ? Math.ceil(rover.bumps / 60) + ' 秒分' : '0';
+  if (mode !== 'fail') $('s-state').textContent = { wait: 'クリック待ち', drive: '走行中', done: '到着' }[mode];
+}
+</script>
+</body>
+</html>

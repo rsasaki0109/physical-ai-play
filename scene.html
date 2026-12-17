@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>写真から作った空間</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports": {"three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head>
+<body>
+<header class="top"><a href="index.html">← 実習の一覧</a><strong>第3部　写真から空間を復元する</strong></header>
+<main>
+<h1>写真から作った空間を歩き回る</h1>
+<p class="lead">本の4.4と5.4で、写真と距離画像から作った点群地図です。ドラッグで回し、ホイールやピンチで寄ったり離れたりできます。黄色の点は写真を撮った位置です。</p>
+<div class="tabs" id="tabs">
+  <button data-map="room" aria-pressed="true">オフィスの部屋（4.4）</button>
+  <button data-map="hall">ホール（5.4）</button>
+</div>
+<div class="controls">
+  <label>天井を切る高さ <input type="range" id="cut" min="0.5" max="4" step="0.1" value="1.8"> <span id="cut-v"></span> m</label>
+  <label>点の大きさ <input type="range" id="size" min="1" max="6" step="0.5" value="2"></label>
+  <label><input type="checkbox" id="photos" checked> 撮影位置</label>
+  <button id="photo-view">写真の位置から見る</button>
+</div>
+<canvas id="view" width="960" height="640"></canvas>
+<p class="status" id="status">読み込み中…</p>
+
+<h2>見えるものと見えないもの</h2>
+<p>写真に写った面にしか点はありません。机の下や棚の裏、カメラが向かなかった方向は穴になります。「写真の位置から見る」を何度か押して、撮影位置から見ると隙間なく見え、少し離れると穴が目立つことを確かめてください。4.4でロボットのカメラを写真と同じ向きに振ったのはこのためです。</p>
+<p>3DGSでは、この点の代わりに色と透明度を持つ小さな楕円体を置き、写真と見比べながら形と色を直します。学習済みのモデルは <a href="https://rsasaki0109.github.io/visloc-rs/splat/">visloc-rs の Splat Viewer</a>（WebGPU対応のブラウザが必要）で見られます。自分の写真から点とカメラの位置を求めるところは <a href="https://rsasaki0109.github.io/visloc-rs/sfm/">ブラウザ版SfM</a> で試せます（3.1）。</p>
+<p class="note">表示しているのは、地図の点を3 cm角に1点まで間引いたものです（部屋は約12.5万点、ホールは約18.7万点）。</p>
+</main>
+<footer>写真と距離画像：J. Sturm ほか「TUM RGB-D Benchmark」freiburg1_room、freiburg2_pioneer_360（CC BY 4.0）。点群地図は本書のスクリプトで作成した改変物。</footer>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { json, points } from './lib/core.js';
+const $ = id => document.getElementById(id);
+const canvas = $('view');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(2, devicePixelRatio));
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0e1013);
+const camera = new THREE.PerspectiveCamera(55, canvas.width / canvas.height, 0.05, 100);
+camera.up.set(0, 0, 1);
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true;
+
+const maps = {};
+async function load(name) {
+  if (maps[name]) return maps[name];
+  const info = await json(`${name}.json`);
+  const cloud = await points(`${name}-points.bin`, info.points);
+  const floor = name === 'room' ? info.floor_z_m : 0;
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(cloud.xyz, 3));
+  geometry.setAttribute('color', new THREE.BufferAttribute(cloud.rgb, 3, true));
+  const material = new THREE.PointsMaterial({ size: 0.02, vertexColors: true, sizeAttenuation: true });
+  material.onBeforeCompile = shader => {   // hide points above the cut height
+    shader.uniforms.cut = { value: floor + 1.8 };
+    material.userData.shader = shader;
+    shader.vertexShader = 'uniform float cut;\nvarying float vZ;\n' + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvZ = position.z;');
+    shader.fragmentShader = 'uniform float cut;\nvarying float vZ;\n' + shader.fragmentShader.replace('void main() {', 'void main() {\nif (vZ > cut) discard;');
+  };
+  const pts = new THREE.Points(geometry, material);
+  const photoXY = info.photo_xy;
+  const photoZ = info.photo_z || photoXY.map(() => 1.3);
+  const marks = new THREE.Group();
+  photoXY.forEach((p, i) => {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(0.05, 12, 8), new THREE.MeshBasicMaterial({ color: 0xffca77 }));
+    m.position.set(p[0], p[1], photoZ[i]); marks.add(m);
+  });
+  const group = new THREE.Group(); group.add(pts, marks);
+  const centre = new THREE.Vector3();
+  photoXY.forEach(p => centre.add(new THREE.Vector3(p[0], p[1], 0)));
+  centre.divideScalar(photoXY.length); centre.z = floor + 0.8;
+  maps[name] = { info, cloud, group, pts, marks, floor, centre, photoZ };
+  return maps[name];
+}
+
+let current = null, photoIndex = 0;
+async function show(name) {
+  $('status').textContent = '読み込み中…';
+  const m = await load(name);
+  if (current) scene.remove(current.group);
+  current = m; scene.add(m.group);
+  controls.target.copy(m.centre);
+  camera.position.set(m.centre.x - 4, m.centre.y - 5, m.centre.z + 6);
+  applyCut(); applySize();
+  m.marks.visible = $('photos').checked;
+  $('status').textContent = `${m.cloud.n.toLocaleString()} 点`;
+}
+function applyCut() {
+  $('cut-v').textContent = (+$('cut').value).toFixed(1);
+  const s = current?.pts.material.userData.shader;
+  if (s) s.uniforms.cut.value = current.floor + +$('cut').value;
+}
+function applySize() { if (current) current.pts.material.size = 0.01 * +$('size').value; }
+$('cut').oninput = applyCut;
+$('size').oninput = applySize;
+$('photos').onchange = () => { if (current) current.marks.visible = $('photos').checked; };
+$('photo-view').onclick = () => {
+  const m = current; if (!m) return;
+  const info = m.info, i = photoIndex++ % info.photo_xy.length;
+  const [x, y] = info.photo_xy[i];
+  const z = m.photoZ[i];
+  let dir = info.photo_dir ? info.photo_dir[i] : null;
+  if (!dir) { const c = m.centre; dir = [c.x - x, c.y - y, 0]; }
+  camera.position.set(x, y, z);
+  controls.target.set(x + dir[0] * 1.0, y + dir[1] * 1.0, z + dir[2] * 1.0);
+  $('status').textContent = `${i + 1}枚目の写真の位置から見ています`;
+};
+for (const b of document.querySelectorAll('#tabs button')) b.onclick = () => {
+  for (const o of document.querySelectorAll('#tabs button')) o.setAttribute('aria-pressed', o === b);
+  photoIndex = 0; show(b.dataset.map);
+};
+function resize() {
+  const w = canvas.clientWidth, h = Math.round(w * 2 / 3);
+  renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
+}
+new ResizeObserver(resize).observe(canvas);
+renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+show('room');
+</script>
+</body>
+</html>

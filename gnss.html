@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>衛星で位置を測る</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top"><a href="index.html">← 実習の一覧</a><strong>第2部　衛星で位置を測る</strong></header>
+<main>
+<h1>衛星で位置を測る</h1>
+<p class="lead">衛星から届く信号の到達時刻から、受信機までの距離が分かります。距離が四つ以上分かれば、受信機の位置（東・北・上）と時計のずれをまとめて解けます。ここでは、衛星の並びと雑音を自分で変えて、位置の散らばりがどう変わるかを見ます。</p>
+
+<h2>本の結果をもう一度見る</h2>
+<p>2.1で国土地理院の固定局の観測をRTKLIBで処理した結果です。単独測位（SPP）と相対測位（RTK）の水平位置を、それぞれの中央値を中心に同じ縮尺で描きました。円は点の95%が入る半径（水平P95）です。</p>
+<div class="grid">
+  <canvas id="real" width="720" height="520" class="light"></canvas>
+  <div>
+    <table>
+      <tr><th></th><th>単独測位</th><th>相対測位</th></tr>
+      <tr><td>解の数</td><td id="r-n1"></td><td id="r-n2"></td></tr>
+      <tr><td>水平P95</td><td id="r-p1"></td><td id="r-p2"></td></tr>
+    </table>
+    <p class="legend"><i style="background:#2a6ee6"></i>単独測位 <i style="background:#c0571b"></i>相対測位</p>
+    <p>相対測位の点は、単独測位の点の真ん中に小さく固まっています。動かない受信機なのに、単独測位では2 m以上散らばります。</p>
+  </div>
+</div>
+
+<h2>衛星の並びと雑音を変えてみる</h2>
+<p>こちらは本のデータではなく、この場で作る練習用の観測です。空に衛星を10機置き、それぞれまでの距離に雑音を足して、1秒ごとに115回、位置を解きます。</p>
+<div class="controls">
+  <label>仰角マスク <input type="range" id="mask" min="0" max="45" value="15"> <span id="mask-v"></span>°</label>
+  <label>距離の雑音 <input type="range" id="noise" min="0.2" max="5" step="0.1" value="1"> <span id="noise-v"></span> m</label>
+  <label><input type="checkbox" id="multipath"> 低い衛星に反射の誤差を足す</label>
+  <button id="shuffle">衛星を並べ替える</button>
+</div>
+<div class="grid">
+  <div class="card"><h3>空の衛星（中心が真上）</h3><canvas id="sky" width="480" height="480" class="light"></canvas>
+    <p class="legend">● 使う衛星　○ 仰角マスクで外した衛星</p></div>
+  <div class="card"><h3>求めた水平位置（115回）</h3><canvas id="scatter" width="480" height="480" class="light"></canvas>
+    <div class="stats">
+      <div class="stat"><b id="t-used"></b><span>使う衛星</span></div>
+      <div class="stat"><b id="t-p95"></b><span>水平P95</span></div>
+      <div class="stat"><b id="t-hdop"></b><span>HDOP</span></div>
+    </div></div>
+</div>
+<p>仰角マスクを上げると使う衛星が減り、残った衛星が頭上に偏ります。すると同じ雑音でも水平方向の散らばりが大きくなります。この「並びの悪さ」を表す数がHDOPで、水平の誤差はおおよそ「距離の雑音×HDOP」になります。反射の誤差を足すと低い衛星の距離がずれ、仰角マスクを上げたほうが散らばりが小さくなることがあります。2.3では仰角マスクを15°から25°に上げると散らばりが広がりましたが、衛星が減って並びが偏ったせいか、反射の影響が変わったせいかは、本の観測だけでは切り分けられませんでした。ここでは二つを別々に試せます。</p>
+
+<h2>位置の解き方</h2>
+<p>衛星 <i>i</i> までの距離の観測を <i>ρ<sub>i</sub></i>、衛星の位置を <b>s</b><sub><i>i</i></sub>、受信機の位置を <b>r</b>、時計のずれを距離に直したものを <i>b</i> とすると、<i>ρ<sub>i</sub></i> = |<b>s</b><sub><i>i</i></sub> − <b>r</b>| + <i>b</i> + 雑音 です。仮の位置のまわりでこの式を直線で近似し、最小二乗で <b>r</b> と <i>b</i> を直す計算を数回繰り返します（ガウス・ニュートン法）。</p>
+<p class="note">練習用の観測では、衛星までの距離を2万km、雑音を正規分布、反射の誤差を仰角20°未満の衛星にだけゆっくり変わる偏りとして作っています。電離層や対流圏による遅れ、衛星の軌道と時計の誤差は入れていません。</p>
+</main>
+<footer>本の結果の観測データ：出典 国土地理院ウェブサイト（https://terras.gsi.go.jp/）。RTKLIBの試験データに含まれる電子基準点の観測データを、TechBookStudio 編集部が加工して作成。</footer>
+<script type="module">
+import { json, rng as makeRng, fmt } from './lib/core.js';
+const $ = id => document.getElementById(id);
+
+function p95(points) {
+  const cx = median(points.map(p => p[0])), cy = median(points.map(p => p[1]));
+  const r = points.map(p => Math.hypot(p[0] - cx, p[1] - cy)).sort((a, b) => a - b);
+  return { cx, cy, r: r[Math.min(r.length - 1, Math.ceil(0.95 * r.length) - 1)] };
+}
+function median(a) { const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; }
+
+function scatterPlot(canvas, sets, span) {
+  const ctx = canvas.getContext('2d'), w = canvas.width, h = canvas.height;
+  const scale = Math.min(w, h) / (2 * span);
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
+  ctx.strokeStyle = '#ddd'; ctx.lineWidth = 1; ctx.fillStyle = '#888'; ctx.font = '13px sans-serif';
+  const step = span > 3 ? 1 : span > 1.5 ? 0.5 : 0.25;
+  for (let g = -Math.floor(span / step) * step; g <= span; g += step) {
+    ctx.beginPath(); ctx.moveTo(w / 2 + g * scale, 0); ctx.lineTo(w / 2 + g * scale, h); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, h / 2 - g * scale); ctx.lineTo(w, h / 2 - g * scale); ctx.stroke();
+  }
+  ctx.fillText(`目盛り ${step} m　右が東、上が北`, 8, h - 8);
+  for (const { points, color, stats } of sets) {
+    ctx.fillStyle = color;
+    for (const [e, n] of points) { ctx.beginPath(); ctx.arc(w / 2 + (e - stats.cx) * scale, h / 2 - (n - stats.cy) * scale, 3, 0, 7); ctx.fill(); }
+    ctx.strokeStyle = color; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(w / 2, h / 2, stats.r * scale, 0, 7); ctx.stroke();
+  }
+}
+
+// --- the book's result
+const real = await json('gnss-replay.json');
+const spp = real.single.series.map(s => [s[1], s[2]]), rtk = real.kinematic.series.map(s => [s[1], s[2]]);
+const a = p95(spp), b = p95(rtk);
+$('r-n1').textContent = spp.length; $('r-n2').textContent = rtk.length;
+// 表には本と同じ集計値を出す（ブラウザで計算し直した値とは丸めの差だけ）
+$('r-p1').textContent = `${real.single.summary.p95_radius_from_median_m.toFixed(2)} m`;
+$('r-p2').textContent = `${real.kinematic.summary.p95_radius_from_median_m.toFixed(4)} m`;
+scatterPlot($('real'), [{ points: spp, color: '#2a6ee6', stats: a }, { points: rtk, color: '#c0571b', stats: b }], 4);
+
+// --- the practice observations
+const R = 2.0e7;
+let sats = [], seed = 3;
+function placeSatellites() {
+  const r = makeRng(seed);
+  sats = [];
+  for (let i = 0; i < 10; i++) sats.push({ az: r.uniform() * 2 * Math.PI, el: (5 + 80 * Math.pow(r.uniform(), 0.9)) * Math.PI / 180 });
+}
+function solve(rho, used) {
+  let x = [0, 0, 0, 0];   // east, north, up, clock bias (m)
+  for (let it = 0; it < 6; it++) {
+    const A = [], y = [];
+    for (const i of used) {
+      const s = sats[i].pos, d = [s[0] - x[0], s[1] - x[1], s[2] - x[2]];
+      const r = Math.hypot(...d);
+      A.push([-d[0] / r, -d[1] / r, -d[2] / r, 1]); y.push(rho[i] - (r + x[3]));
+    }
+    const N = Array.from({ length: 4 }, (_, i) => Array.from({ length: 4 }, (_, j) => A.reduce((s, row) => s + row[i] * row[j], 0)));
+    const g = Array.from({ length: 4 }, (_, i) => A.reduce((s, row, k) => s + row[i] * y[k], 0));
+    const dx = linsolve(N, g);
+    if (!dx) return null;
+    x = x.map((v, i) => v + dx[i]);
+    if (Math.hypot(...dx) < 1e-4) break;
+  }
+  return x;
+}
+function linsolve(M, v) {
+  const n = v.length, a = M.map((row, i) => [...row, v[i]]);
+  for (let c = 0; c < n; c++) {
+    let p = c; for (let r = c + 1; r < n; r++) if (Math.abs(a[r][c]) > Math.abs(a[p][c])) p = r;
+    if (Math.abs(a[p][c]) < 1e-12) return null;
+    [a[c], a[p]] = [a[p], a[c]];
+    for (let r = 0; r < n; r++) if (r !== c) { const f = a[r][c] / a[c][c]; for (let k = c; k <= n; k++) a[r][k] -= f * a[c][k]; }
+  }
+  return a.map((row, i) => row[n] / row[i]);
+}
+function inverse4(N) { return [0, 1, 2, 3].map(j => linsolve(N, [0, 1, 2, 3].map(i => +(i === j)))); }
+
+function run() {
+  const mask = +$('mask').value, sigma = +$('noise').value, multipath = $('multipath').checked;
+  $('mask-v').textContent = mask; $('noise-v').textContent = sigma.toFixed(1);
+  for (const s of sats) s.pos = [R * Math.cos(s.el) * Math.sin(s.az), R * Math.cos(s.el) * Math.cos(s.az), R * Math.sin(s.el)];
+  const used = sats.map((s, i) => i).filter(i => sats[i].el * 180 / Math.PI >= mask);
+  const r = makeRng(7);
+  const bias = sats.map(() => 0);
+  const fixes = [];
+  for (let t = 0; t < 115; t++) {
+    const rho = sats.map((s, i) => {
+      if (multipath && s.el < 20 * Math.PI / 180) bias[i] = 0.97 * bias[i] + r.normal(0, 1.2);
+      return R + 30 + r.normal(0, sigma) + (multipath ? bias[i] : 0);   // receiver at the origin, clock bias 30 m
+    });
+    if (used.length >= 4) { const x = solve(rho, used); if (x) fixes.push([x[0], x[1]]); }
+  }
+  // HDOP from the geometry
+  let hdop = NaN;
+  if (used.length >= 4) {
+    const A = used.map(i => { const p = sats[i].pos, n = Math.hypot(...p); return [-p[0] / n, -p[1] / n, -p[2] / n, 1]; });
+    const N = [0, 1, 2, 3].map(i => [0, 1, 2, 3].map(j => A.reduce((s, row) => s + row[i] * row[j], 0)));
+    const Q = inverse4(N);
+    if (Q.every(Boolean)) hdop = Math.sqrt(Q[0][0] + Q[1][1]);
+  }
+  drawSky(used);
+  $('t-used').textContent = `${used.length} 機`;
+  if (fixes.length) {
+    const st = p95(fixes);
+    $('t-p95').textContent = `${fmt(st.r)} m`;
+    $('t-hdop').textContent = fmt(hdop);
+    scatterPlot($('scatter'), [{ points: fixes, color: '#2a6ee6', stats: st }], Math.max(2, st.r * 1.6));
+  } else {
+    $('t-p95').textContent = '解けない'; $('t-hdop').textContent = '—';
+    const ctx = $('scatter').getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 480, 480);
+    ctx.fillStyle = '#c0571b'; ctx.font = '18px sans-serif'; ctx.fillText('衛星が4機未満なので解けません', 90, 240);
+  }
+}
+function drawSky(used) {
+  const c = $('sky'), ctx = c.getContext('2d'), w = c.width, R0 = w / 2 - 20;
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, w);
+  ctx.strokeStyle = '#ddd'; ctx.fillStyle = '#999'; ctx.font = '13px sans-serif';
+  for (const el of [0, 30, 60]) { ctx.beginPath(); ctx.arc(w / 2, w / 2, R0 * (90 - el) / 90, 0, 7); ctx.stroke(); ctx.fillText(`${el}°`, w / 2 + 4, w / 2 - R0 * (90 - el) / 90 + 14); }
+  ctx.fillText('北', w / 2 - 6, 14); ctx.fillText('東', w - 18, w / 2 + 4);
+  const mask = +$('mask').value;
+  ctx.fillStyle = 'rgba(192,87,27,.12)';
+  ctx.beginPath(); ctx.arc(w / 2, w / 2, R0, 0, 7); ctx.arc(w / 2, w / 2, R0 * (90 - mask) / 90, 0, 7, true); ctx.fill();
+  sats.forEach((s, i) => {
+    const r = R0 * (90 - s.el * 180 / Math.PI) / 90, x = w / 2 + r * Math.sin(s.az), y = w / 2 - r * Math.cos(s.az);
+    ctx.beginPath(); ctx.arc(x, y, 9, 0, 7);
+    if (used.includes(i)) { ctx.fillStyle = '#2a6ee6'; ctx.fill(); } else { ctx.strokeStyle = '#2a6ee6'; ctx.lineWidth = 2; ctx.stroke(); }
+  });
+}
+for (const id of ['mask', 'noise', 'multipath']) $(id).addEventListener('input', run);
+$('shuffle').onclick = () => { seed++; placeSatellites(); run(); };
+placeSatellites(); run();
+</script>
+</body>
+</html>

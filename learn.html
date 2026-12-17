@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>画像だけで走るロボット</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top"><a href="index.html">← 実習の一覧</a><strong>第4部 4.6　画像だけで走るロボットを学習させる</strong></header>
+<main>
+<h1>画像だけで走るロボットを学習させる</h1>
+<p class="lead">カメラ画像だけを見て車輪の指令を決める小さなニューラルネットを、このページの中で学習させます。地図も位置も経路も使いません。手本は4.4の、地図と位置を使う運転です（模倣学習）。</p>
+
+<h2>1. 手本の運転を集める</h2>
+<div class="controls">
+  <label>出発点の数 <select id="runs"><option>10</option><option>20</option><option selected>40</option></select></label>
+  <label><input type="checkbox" id="wobble" checked> 3回に2回は曲がり方をわざと揺らす</label>
+  <button class="primary" id="collect">集める</button>
+</div>
+<p class="status" id="c-status">まだ集めていません。</p>
+
+<h2>2. 学習させる</h2>
+<div class="controls">
+  <label>繰り返し <select id="steps"><option>500</option><option selected>1500</option><option>4000</option></select></label>
+  <label><input type="checkbox" id="augment"> 揺らぎを加えて学習（データ拡張）</label>
+  <button class="primary" id="train" disabled>学習させる</button>
+</div>
+<canvas id="curve" width="720" height="200" class="light"></canvas>
+<p class="status" id="t-status">手本を集めると押せます。</p>
+
+<h2>3. 画像だけで走らせる</h2>
+<div class="controls">
+  <button class="primary" id="drive" disabled>本と同じ出発点から走らせる</button>
+  <label><input type="checkbox" id="blind"> 真っ黒な画像を見せる</label>
+  <label>カメラの揺らぎ <select id="noise"><option value="0">なし</option><option value="1">強さ1</option><option value="2">強さ2</option></select></label>
+  <button id="evaluate" disabled>新しい出発点10か所で試す</button>
+</div>
+<div class="grid">
+  <div class="card"><h3>上から見た地図</h3><canvas id="top" width="720" height="640"></canvas>
+    <p class="legend"><i style="background:#ff4fae"></i>ネットが走った道 <i style="background:#ffd34d"></i>手本を集めた道</p></div>
+  <div class="card"><h3>ネットが見ている画像（32×24画素）</h3><canvas id="seen" width="320" height="240"></canvas>
+    <div class="stats">
+      <div class="stat"><b id="d-state">—</b><span>状態</span></div>
+      <div class="stat"><b id="d-goal">—</b><span>ゴールとの差</span></div>
+      <div class="stat"><b id="d-cmd">—</b><span>前進 / 旋回の指令</span></div>
+    </div>
+    <p class="status" id="e-status"></p></div>
+</div>
+
+<h2>何を見ればよいか</h2>
+<p>手本の運転では、0.1秒ごとにカメラの画像と手本の指令（前進の速さと曲がる速さ）を組にして記録します。揺らしを入れておくと、道から少しそれたときに手本がどう戻したかもデータに入ります。揺らしを外して集めると、ネットは少しそれただけで見たことのない画像ばかりになり、戻れなくなりやすくなります。</p>
+<p>ネットは、画素の値2,304個（32×24×3色）を入力し、64個の中間の値を挟んで、前進と旋回の二つを出します。出力と手本の差の2乗が小さくなるように重みを少しずつ直します。グラフは、学習に使わずに取っておいた1割のデータでの差です。</p>
+<p>「真っ黒な画像を見せる」で走らせると、ネットは同じ動きを繰り返すだけで、ほとんどゴールに着けません。画像を見て走っていることが分かります。カメラの揺らぎを強さ2にすると失敗が増え、揺らぎを加えて学習したネットでは減ります。</p>
+<p>試した例（出発点40、繰り返し1,500回、10か所で試した結果）：揺らしありで集めると、画像を見せて10/10、真っ黒で0/10。カメラの揺らぎ強さ2では3/10でしたが、揺らぎを加えて学習し直すと10/10になりました。揺らしなしで集めると、揺らぎなしでも6/10でした。学習はPCのブラウザで1分ほどかかります。</p>
+<p class="note">本ではRNEの車体で集め、6,000回の学習で、見せた場合は10回中10回、真っ黒では10回中0回ゴールに着きました。ここでは簡単な運動モデルを使い、繰り返しの回数も減らしているので、結果は本と同じにはなりません。学習はブラウザの中だけで行い、データはどこにも送りません。</p>
+</main>
+<footer>写真と距離画像：J. Sturm ほか「TUM RGB-D Benchmark」freiburg1_room（CC BY 4.0）。点群地図は本書のスクリプトで作成した改変物。</footer>
+<script type="module">
+import { TopView, Rover, showImage, animate, fmt, dist, clamp, rng as makeRng } from './lib/core.js';
+import { loadRoom, roomTop, view32, driver, cameraEffects, starts, W32, H32, SPEED, TURN } from './lib/room.js';
+const $ = id => document.getElementById(id);
+const room = await loadRoom();
+const top = roomTop(room, TopView, $('top'));
+const INPUTS = W32 * H32 * 3;
+const tick = () => new Promise(r => setTimeout(r, 0));
+let data = null, net = null, demoTraces = [], driveTrace = [], driving = null;
+
+/** One run of the 4.4 driver (or of the network) from start; returns images, labels and trace. */
+function runOnce(start, { policy = null, wobble = 0, r = null, seconds = 45, onFrame = null } = {}) {
+  const rover = new Rover(start[0], start[1], 0, room.boxes);
+  const route = room.route(start);
+  let index = 0, v = 0, w = 0;
+  const images = [], labels = [], trace = [[rover.x, rover.y]];
+  for (let step = 0; step < seconds * 60; step++) {
+    if (step % 6 === 0) {
+      let vd, wd; [vd, wd, index] = driver([rover.x, rover.y, rover.yaw], route, index, room.goal);
+      const image = view32(room, rover.x, rover.y, rover.yaw);
+      images.push(image); labels.push([vd, wd]);
+      if (policy) [v, w] = policy(image);
+      else { v = vd; w = wd + (wobble ? wobble * Math.sin(step / 60 * 1.3 + start[0] * 7) + r.normal(0, wobble / 2) : 0); }
+      onFrame?.(image, v, w);
+    }
+    rover.step(...rover.wheelSpeeds(v, w));
+    trace.push([rover.x, rover.y]);
+    if (dist(room.goal, [rover.x, rover.y]) < 0.08 && v < 0.02) break;
+  }
+  return { images, labels, trace, rover };
+}
+
+$('collect').onclick = async () => {
+  $('collect').disabled = true;
+  const r = makeRng(0), count = +$('runs').value;
+  const images = [], labels = [];
+  demoTraces = [];
+  const t0 = performance.now();
+  for (const [k, start] of starts(room, count, r).entries()) {
+    const out = runOnce(start, { wobble: $('wobble').checked && k % 3 ? 0.5 : 0, r });
+    images.push(...out.images); labels.push(...out.labels); demoTraces.push(out.trace);
+    $('c-status').textContent = `${k + 1} / ${count} 回目…`;
+    drawTop(); await tick();
+  }
+  const x = new Float32Array(images.length * INPUTS);
+  images.forEach((im, n) => x.set(im, n * INPUTS));
+  data = { x, y: new Float32Array(labels.flat()), count: images.length };
+  $('c-status').textContent = `${count}回走らせて、画像と指令を${images.length}組集めました（${fmt((performance.now() - t0) / 1000, 1)}秒）。`;
+  $('collect').disabled = false; $('train').disabled = false;
+};
+
+$('train').onclick = () => {
+  $('train').disabled = true; $('drive').disabled = true; $('evaluate').disabled = true;
+  const worker = new Worker(new URL('./lib/train-worker.js', import.meta.url), { type: 'module' });
+  const curve = [];
+  worker.onmessage = ({ data: m }) => {
+    if (m.done) {
+      net = m; worker.terminate();
+      $('t-status').textContent += '　学習が終わりました。';
+      $('train').disabled = false; $('drive').disabled = false; $('evaluate').disabled = false;
+      return;
+    }
+    curve.push([m.step, m.error]); drawCurve(curve, +$('steps').value);
+    $('t-status').textContent = `${m.step}回目：取っておいたデータでの差 ${fmt(m.error, 4)}（${fmt(m.seconds, 1)}秒）`;
+  };
+  worker.onerror = e => { $('t-status').textContent = `学習でエラー: ${e.message}`; $('train').disabled = false; };
+  worker.postMessage({ images: data.x, commands: data.y, count: data.count, inputs: INPUTS,
+    steps: +$('steps').value, batch: 32, augment: $('augment').checked, scale: [SPEED, TURN] });
+};
+
+function makePolicy({ blind = false, noise = 0, seed = 2 } = {}) {
+  const r = makeRng(seed);
+  const h = new Float32Array(64);
+  return image => {
+    let im = blind ? new Float32Array(INPUTS) : noise ? cameraEffects(image, r, noise) : image;
+    for (let j = 0; j < 64; j++) h[j] = net.b1[j];
+    for (let i = 0; i < INPUTS; i++) { const v = (im[i] - net.mean[i]) / net.spread[i]; for (let j = 0; j < 64; j++) h[j] += v * net.w1[i * 64 + j]; }
+    let v = net.b2[0], w = net.b2[1];
+    for (let j = 0; j < 64; j++) { const t = Math.tanh(h[j]); v += t * net.w2[j * 2]; w += t * net.w2[j * 2 + 1]; }
+    return [clamp(v * SPEED, 0, SPEED), clamp(w * TURN, -TURN, TURN)];
+  };
+}
+
+$('drive').onclick = () => {
+  const policy = makePolicy({ blind: $('blind').checked, noise: +$('noise').value });
+  const start = room.photos[20];
+  const rover = new Rover(start[0], start[1], 0, room.boxes);
+  driveTrace = [[rover.x, rover.y]];
+  let step = 0, v = 0, w = 0, last = null;
+  driving?.();
+  driving = animate(() => {
+    for (let k = 0; k < 3; k++) {
+      if (step % 6 === 0) { last = view32(room, rover.x, rover.y, rover.yaw); [v, w] = policy(last); }
+      rover.step(...rover.wheelSpeeds(v, w)); step++;
+      driveTrace.push([rover.x, rover.y]);
+      const done = dist(room.goal, [rover.x, rover.y]) < 0.08 && v < 0.02;
+      if (done || step > 45 * 60) {
+        $('d-state').textContent = done ? `止まった ${fmt(rover.time, 1)} 秒` : '時間切れ';
+        drawTop(); return false;
+      }
+    }
+    showImage($('seen'), $('blind').checked ? new Float32Array(INPUTS) : last, W32, H32);
+    $('d-state').textContent = `走行中 ${fmt(rover.time, 1)} 秒`;
+    $('d-goal').textContent = `${fmt(dist(room.goal, [rover.x, rover.y]), 3)} m`;
+    $('d-cmd').textContent = `${fmt(v, 2)} / ${fmt(w, 2)}`;
+    drawTop(rover);
+  });
+};
+
+$('evaluate').onclick = async () => {
+  $('evaluate').disabled = true;
+  const r = makeRng(1);
+  const tests = starts(room, 10, r);
+  const noise = +$('noise').value;
+  const results = { seeing: 0, blind: 0 };
+  demoTraces = [];
+  for (const [k, s] of tests.entries()) {
+    for (const name of ['seeing', 'blind']) {
+      const out = runOnce(s, { policy: makePolicy({ blind: name === 'blind', noise }), seconds: 40 });
+      const end = out.trace[out.trace.length - 1];
+      if (dist(end, room.goal) < 0.15) results[name]++;
+      if (name === 'seeing') demoTraces.push(out.trace);
+    }
+    $('e-status').textContent = `${k + 1} / 10 か所目…`; drawTop(); await tick();
+  }
+  $('e-status').textContent = `ゴールから0.15 m以内に着いた回数：画像を見せる ${results.seeing}/10、真っ黒 ${results.blind}/10` + (noise ? `（カメラの揺らぎ 強さ${noise}）` : '');
+  $('evaluate').disabled = false;
+};
+
+function drawTop(rover = null) {
+  top.restore();
+  for (const t of demoTraces) top.line(t, 'rgba(255,211,77,.55)', 1.5);
+  top.line(driveTrace, '#ff4fae', 3.5);
+  top.dot(room.photos[20], '#59e0a7', 6);
+  top.dot(room.goal, '#ff4fae', 6);
+  if (rover) top.robot(rover.x, rover.y, rover.yaw, '#ffb020', 0.14);
+}
+function drawCurve(points, steps) {
+  const c = $('curve'), ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+  const max = Math.max(...points.map(p => p[1]), 0.05);
+  ctx.strokeStyle = '#ddd'; ctx.strokeRect(40, 10, c.width - 50, c.height - 30);
+  ctx.fillStyle = '#777'; ctx.font = '12px sans-serif';
+  ctx.fillText(fmt(max, 3), 2, 16); ctx.fillText('0', 28, c.height - 20); ctx.fillText(`${steps}回`, c.width - 50, c.height - 5);
+  ctx.strokeStyle = '#2a6ee6'; ctx.lineWidth = 2; ctx.beginPath();
+  points.forEach(([s, e], i) => { const x = 40 + (c.width - 50) * s / steps, y = 10 + (c.height - 30) * (1 - e / max); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+  ctx.stroke();
+}
+drawTop();
+</script>
+</body>
+</html>

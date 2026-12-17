@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ブラウザで動かす実習</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top"><strong>空間AI・フィジカルAI超入門　ブラウザで動かす実習</strong></header>
+<main>
+<h1>ブラウザで動かす実習</h1>
+<p class="lead">『自分が撮った場所でロボットが動くまで。 空間AI・フィジカルAI超入門』の実習を、インストールなしでブラウザから試せるようにしたページです。本を読みながら、数字や条件を変えて結果がどう変わるかを確かめてください。計算はすべてブラウザの中で行い、どこにもデータを送りません。</p>
+
+<div class="labs">
+  <a class="card" href="loop.html"><div class="part">第0部・4.1・4.2</div><h3>見る・決める・動かす</h3>
+    <p>LiDARで地図を作り、経路を計画し、車輪を回す。「見る」か「決める」を外すと、机にぶつかる場合があります。</p></a>
+  <a class="card" href="slam.html"><div class="part">第1部</div><h3>二つの走査を重ねる</h3>
+    <p>位置合わせ（ICP）を一歩ずつ進め、初めの見積もりのずれが大きいと失敗するのを見ます。</p></a>
+  <a class="card" href="gnss.html"><div class="part">第2部</div><h3>衛星で位置を測る</h3>
+    <p>本の測位結果を見直し、衛星の並び・仰角マスク・雑音を変えて位置の散らばりを比べます。</p></a>
+  <a class="card" href="scene.html"><div class="part">第3部</div><h3>写真から作った空間を歩き回る</h3>
+    <p>部屋とホールの点群地図を回して眺め、写真が写していない場所の穴を探します。</p></a>
+  <a class="card" href="drive.html"><div class="part">第4部 4.4</div><h3>撮った部屋の地図の中で走る</h3>
+    <p>地図の上でゴールをクリックし、机を回り込むロボットとそのカメラ画像を見ます。</p></a>
+  <a class="card" href="localize.html"><div class="part">第4部 4.5</div><h3>見て自分の位置を知る</h3>
+    <p>車輪の記録だけの推定と、カメラ画像を使うパーティクルフィルタを比べます。</p></a>
+  <a class="card" href="learn.html"><div class="part">第4部 4.6</div><h3>画像だけで走るロボットを学習させる</h3>
+    <p>手本の運転を集め、小さなニューラルネットをブラウザの中で学習させて走らせます。</p></a>
+  <a class="card" href="legged.html"><div class="part">第5部 5.4・5.5</div><h3>犬型と人型をホールで歩かせる</h3>
+    <p>MuJoCoをブラウザで動かし、Go2とG1を写真から作ったホールで歩かせます。</p></a>
+</div>
+
+<h2>本との違い</h2>
+<p>第5部は本と同じMuJoCo 4.0.1を使っていて、本と同じ条件なら同じ結果になります。第4部の二輪ロボットは、本ではシミュレータRNEで動かしていますが、ここでは簡単な運動モデルに置き換えているので、走る距離や時間は本と少し違います。第1部と第2部の後半は、考え方を試すための練習用のデータです。それぞれのページの末尾に、何が本と同じで何が違うかを書きました。</p>
+<p>ページのもとになったデータは、本の読者用ZIPと同じ写真から、このサイトのリポジトリの <code>tools/site_maps.py</code> と <code>tools/site_robots.py</code> で作りました。</p>
+<p class="note">PCのChrome、Edge、Firefox、Safariの最近の版を想定しています。第5部は初回にMuJoCo（約11 MB）を読み込みます。</p>
+</main>
+<footer>
+写真と距離画像：J. Sturm ほか「TUM RGB-D Benchmark」freiburg1_room、freiburg2_pioneer_360（CC BY 4.0）。点群地図は本書のスクリプトで作成した改変物。<br>
+衛星の観測データ：出典 国土地理院ウェブサイト（https://terras.gsi.go.jp/）。RTKLIBの試験データに含まれる電子基準点の観測データを、TechBookStudio 編集部が加工して作成。<br>
+機体モデル：MuJoCo Menagerie の Unitree Go2、unitree_rl_gym の G1 モデルと歩行方策（いずれも BSD-3-Clause, Copyright (c) Unitree Robotics）。ライセンス全文は <code>data/robots/*/LICENSE</code> と <code>data/LICENSE.unitree_rl_gym</code>。<br>
+ライブラリ：MuJoCo（Apache-2.0、Google DeepMind）、three.js（MIT）。いずれも jsDelivr から読み込みます。
+</footer>
+</body>
+</html>

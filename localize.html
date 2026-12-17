@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>見て自分の位置を知る</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top"><a href="index.html">← 実習の一覧</a><strong>第4部 4.5　見て自分の位置を知る</strong></header>
+<main>
+<h1>見て自分の位置を知る</h1>
+<p class="lead">4.4のロボットは、自分の位置をシミュレータから直接読んでいました。ここでは車輪の回転の記録とカメラ画像だけから、ロボットが自分で位置を推定して走ります。</p>
+<div class="tabs" id="modes">
+  <button data-mode="wheels">車輪の記録だけ</button>
+  <button data-mode="camera" aria-pressed="true">車輪＋カメラ（パーティクルフィルタ）</button>
+  <button data-mode="true">本当の位置（4.4と同じ）</button>
+</div>
+<div class="controls">
+  <label>左車輪の思い込み <input type="range" id="belief" min="0" max="6" step="0.5" value="3"> +<span id="belief-v"></span>%</label>
+  <label>推測の数 <select id="count"><option>30</option><option selected>100</option><option>300</option></select></label>
+  <button class="primary" id="restart">もう一度走らせる</button>
+</div>
+<div class="grid">
+  <div class="card"><h3>上から見た地図</h3><canvas id="top" width="720" height="640"></canvas>
+    <p class="legend"><i style="background:#ff4fae"></i>本当に走った道 <i style="background:#59e0a7"></i>推定した位置 <i style="background:#ffd34d"></i>推測（パーティクル）</p></div>
+  <div class="card"><h3>カメラ画像（左）と、推定位置から見えるはずの画像（右）</h3>
+    <div class="grid" style="grid-template-columns:1fr 1fr;gap:8px"><canvas id="seen" width="320" height="240"></canvas><canvas id="guess" width="320" height="240"></canvas></div>
+    <div class="stats">
+      <div class="stat"><b id="s-state">—</b><span>状態</span></div>
+      <div class="stat"><b id="s-err">—</b><span>推定のずれ（今）</span></div>
+      <div class="stat"><b id="s-max">—</b><span>推定のずれ（最大）</span></div>
+      <div class="stat"><b id="s-goal">—</b><span>止まった位置とゴールの差</span></div>
+    </div></div>
+</div>
+
+<h2>車輪の記録だけでは、ずれていく</h2>
+<p>車輪の回転を足し合わせると、どれだけ進んで、どれだけ向きを変えたかが分かります（オドメトリ）。ここでは本と同じく、左の車輪を実際より3%大きいと思い込ませています。まっすぐ走っているつもりでも推定の向きが少しずつ曲がり、ロボットはゴールではない場所で「着いた」と思って止まります。思い込みを0%にすると、ずれはほとんどなくなります。</p>
+
+<h2>パーティクルフィルタ</h2>
+<p>「ロボットはここにいて、この向きかもしれない」という推測を100個用意し、次の二つを繰り返します。</p>
+<ol>
+  <li>0.1秒ごとに、車輪の記録から求めた分だけすべての推測を動かす。動かす量には推測ごとに違う揺らぎを足す。</li>
+  <li>0.2秒ごとに、各推測の位置から見えるはずの32×24画素の画像を地図から描き、カメラ画像と比べる。似ている推測ほど重みを大きくし、重みが一部に偏ったら重みに応じて推測を選び直す。</li>
+</ol>
+<p>推定した位置は推測の重み付き平均です。カメラ画像は細かい地図から描いて明るさや色、ノイズの揺らぎを足し、推測の画像は点を間引いた地図から描くので、本当の位置でも二つは完全には一致しません。この部屋では、推測を30個に減らしても推定は大きくずれませんでした（推定のずれの最大は30個で0.037 m、100個で0.048 m、300個で0.043 m）。数が少ないと、似た景色が多い場所では正しい位置の近くに推測が一つも残らないことがあり、そうなると立ち直れません。乱数の種は固定しているので、同じ設定なら毎回同じ結果になります。</p>
+<p class="note">本ではRNEの車体で、カメラも使うとずれは最大0.049 m、ゴールとの差は0.064 mでした。ここでは簡単な運動モデルと間引いた地図を使うので、数値は本と同じにはなりません。</p>
+</main>
+<footer>写真と距離画像：J. Sturm ほか「TUM RGB-D Benchmark」freiburg1_room（CC BY 4.0）。点群地図は本書のスクリプトで作成した改変物。</footer>
+<script type="module">
+import { TopView, Rover, showImage, animate, fmt, dist, rng as makeRng } from './lib/core.js';
+import { loadRoom, roomTop, view32, driver, cameraEffects, W32, H32 } from './lib/room.js';
+const $ = id => document.getElementById(id);
+const room = await loadRoom();
+const top = roomTop(room, TopView, $('top'));
+let mode = 'camera';
+const SPEED_NOISE = 0.05, TURN_NOISE = 0.3, SCORE = 0.002, DT = 0.1;
+
+let S;
+function restart() {
+  const r = makeRng(1);
+  const n = +$('count').value;
+  const start = room.photos[20];
+  const guesses = Array.from({ length: n }, () => [start[0] + r.normal(0, 0.05), start[1] + r.normal(0, 0.05), r.normal(0, 0.05)]);
+  S = { r, n, rover: new Rover(start[0], start[1], 0, room.boxes), route: room.route(start), index: 0,
+        guesses, weights: new Float64Array(n).fill(1 / n), odo: [start[0], start[1], 0], estimate: [start[0], start[1], 0],
+        trueTrace: [], estTrace: [], step: 0, maxErr: 0, state: 'drive', v: 0, w: 0, belief: 1 + +$('belief').value / 100 };
+  $('belief-v').textContent = $('belief').value;
+  $('s-goal').textContent = '—';
+}
+
+function controlStep() {
+  const { r, rover } = S;
+  const actual = [rover.x, rover.y, rover.yaw];
+  const left = rover.left * S.belief * rover.wheel, right = rover.right * rover.wheel;
+  const dv = (left + right) / 2, dw = (right - left) / rover.track;
+  S.odo = [S.odo[0] + dv * DT * Math.cos(S.odo[2]), S.odo[1] + dv * DT * Math.sin(S.odo[2]), S.odo[2] + dw * DT];
+  for (const g of S.guesses) {
+    const gv = dv + r.normal(0, SPEED_NOISE);
+    g[2] += (dw + r.normal(0, TURN_NOISE)) * DT;
+    g[0] += gv * DT * Math.cos(g[2]); g[1] += gv * DT * Math.sin(g[2]);
+  }
+  S.step++;
+  if (mode === 'camera' && S.step % 2 === 0) {
+    const seen = cameraEffects(view32(room, ...actual, room.cloud), r);
+    const diff = S.guesses.map(g => { const v = view32(room, ...g); let s = 0; for (let i = 0; i < v.length; i++) s += Math.abs(v[i] - seen[i]); return s / v.length; });
+    const lo = Math.min(...diff);
+    let total = 0;
+    diff.forEach((d, i) => { S.weights[i] *= Math.exp(-(d - lo) / SCORE); total += S.weights[i]; });
+    let sq = 0;
+    for (let i = 0; i < S.n; i++) { S.weights[i] /= total; sq += S.weights[i] ** 2; }
+    if (1 / sq < S.n / 2) {   // systematic resampling
+      const cum = []; let c = 0; for (const w of S.weights) cum.push(c += w);
+      const u = r.uniform(); let j = 0; const picked = [];
+      for (let i = 0; i < S.n; i++) { const p = (u + i) / S.n; while (j < S.n - 1 && cum[j] < p) j++; picked.push([...S.guesses[j]]); }
+      S.guesses = picked; S.weights.fill(1 / S.n);
+    }
+    S.seen = seen;
+  }
+  if (mode === 'true') S.estimate = actual;
+  else if (mode === 'wheels') S.estimate = [...S.odo];
+  else {
+    let x = 0, y = 0, s = 0, c = 0;
+    S.guesses.forEach((g, i) => { const w = S.weights[i]; x += w * g[0]; y += w * g[1]; s += w * Math.sin(g[2]); c += w * Math.cos(g[2]); });
+    S.estimate = [x, y, Math.atan2(s, c)];
+  }
+  [S.v, S.w, S.index] = driver(S.estimate, S.route, S.index, room.goal);
+  S.trueTrace.push([rover.x, rover.y]); S.estTrace.push(S.estimate.slice(0, 2));
+  const err = dist(actual, S.estimate);
+  S.maxErr = Math.max(S.maxErr, err);
+  $('s-err').textContent = `${fmt(err, 3)} m`; $('s-max').textContent = `${fmt(S.maxErr, 3)} m`;
+  if (dist(S.estimate, room.goal) < 0.06 && S.v < 0.02) {
+    S.state = 'done';
+    $('s-goal').textContent = `${fmt(dist(actual, room.goal), 3)} m`;
+  }
+  if (rover.time > 45) { S.state = 'timeout'; $('s-goal').textContent = `${fmt(dist(actual, room.goal), 3)} m`; }
+}
+
+animate(() => {
+  const t0 = performance.now();
+  while (S.state === 'drive' && performance.now() - t0 < 30) {
+    controlStep();
+    for (let k = 0; k < 6; k++) S.rover.step(...S.rover.wheelSpeeds(S.v, S.w));
+  }
+  top.restore();
+  top.line([room.photos[20], ...S.route], 'rgba(42,110,230,.8)', 2, [8, 6]);
+  if (mode === 'camera') for (const g of S.guesses) top.dot(g, '#ffd34d', 2.5, null);
+  top.line(S.trueTrace, '#ff4fae', 3.5);
+  top.line(S.estTrace, '#59e0a7', 2.5);
+  top.dot(room.goal, '#ff4fae', 6);
+  top.robot(S.rover.x, S.rover.y, S.rover.yaw, '#ffb020', 0.14);
+  top.robot(S.estimate[0], S.estimate[1], S.estimate[2], '#59e0a7', 0.1);
+  showImage($('seen'), S.seen || view32(room, S.rover.x, S.rover.y, S.rover.yaw, room.cloud), W32, H32);
+  showImage($('guess'), view32(room, ...S.estimate), W32, H32);
+  $('s-state').textContent = { drive: `走行中 ${fmt(S.rover.time, 1)} 秒`, done: `「着いた」と判断 ${fmt(S.rover.time, 1)} 秒`, timeout: '時間切れ' }[S.state];
+});
+for (const b of document.querySelectorAll('#modes button')) b.onclick = () => {
+  for (const o of document.querySelectorAll('#modes button')) o.setAttribute('aria-pressed', o === b);
+  mode = b.dataset.mode; restart();
+};
+$('restart').onclick = restart;
+$('belief').oninput = restart;
+$('count').onchange = restart;
+restart();
+</script>
+</body>
+</html>

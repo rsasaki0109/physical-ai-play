@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>二つの走査を重ねる</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top"><a href="index.html">← 実習の一覧</a><strong>第1部　カメラで地図を作る（SLAM）</strong></header>
+<main>
+<h1>二つの走査を重ねる</h1>
+<p class="lead">SLAMの中心は「前に見た形」と「今見えている形」を重ねて、自分がどれだけ動いたかを知ることです。1.2ではOpen3Dで三次元の点群を位置合わせしました。ここでは同じ考え方を、床と平行に切った二次元の走査で試します。</p>
+<p>カメラで移動を追う実習（1.1）は、ブラウザで動く <a href="https://rsasaki0109.github.io/visloc-rs/slam/?telemetry=0">visloc-rs の実習ページ</a> で試せます。</p>
+
+<h2>位置合わせ（ICP）を一歩ずつ進める</h2>
+<p>4.4の部屋の点群地図を、床から30〜100 cmの高さで切り、上から見た平面図にしました。その中の二か所に距離センサーを置いて一周を測ったのが、青（走査A）と橙（走査B）です。最初は、車輪の記録から見積もった「おおよその動き」で橙を置いています。この見積もりのずれをスライダーで変えられます。</p>
+<div class="controls">
+  <label>横のずれ <input type="range" id="ex" min="-100" max="100" value="20"> <span id="ex-v"></span> cm</label>
+  <label>前後のずれ <input type="range" id="ey" min="-100" max="100" value="-15"> <span id="ey-v"></span> cm</label>
+  <label>向きのずれ <input type="range" id="et" min="-90" max="90" value="12"> <span id="et-v"></span>°</label>
+</div>
+<div class="controls">
+  <button class="primary" id="step">1回直す</button>
+  <button id="run">収まるまで直す</button>
+  <button id="reset">最初の見積もりに戻す</button>
+  <label><input type="checkbox" id="pairs" checked> 対応を線で描く</label>
+</div>
+<canvas id="view" width="960" height="720"></canvas>
+<p class="legend"><i style="background:#6ea2ff"></i>走査A <i style="background:#f08a4b"></i>走査B（今の見積もりで置いたもの） <i style="background:#666"></i>対応（最も近い点）</p>
+<div class="stats">
+  <div class="stat"><b id="s-it">0</b><span>直した回数</span></div>
+  <div class="stat"><b id="s-ratio"></b><span>対応率（7.5 cm以内）</span></div>
+  <div class="stat"><b id="s-rmse"></b><span>RMSE（対応した点）</span></div>
+  <div class="stat"><b id="s-err"></b><span>本当の動きとの差</span></div>
+</div>
+<p>「1回直す」を押すたびに、次の二つを行います。</p>
+<ol>
+  <li>橙の各点に、いちばん近い青の点を対応させる（遠すぎるものは使わない。始めは50 cmまで、重なってきたら対応の距離の中央値の3倍までに絞る。下限は10 cm）。</li>
+  <li>対応した点どうしの距離の二乗の和が最も小さくなる回転と平行移動を求め、橙を動かす。</li>
+</ol>
+<p>最初の値のままなら十数回で重なり、「本当の動きとの差」は2 cm以下まで縮みます。ずれが0でも差が1〜2 cm残るのは、走査の雑音と、地図を5 cm角のマスにしたことによる誤差です。向きのずれを70°にするか、前後に1 mずらすと、近い点どうしを対応させても正しい相手にならず、違う位置で止まります。ICPは、おおよその初期値があって初めて働く方法です。1.2で初期変換を使ったのもこのためです。</p>
+<p>対応率とRMSEは1.2の表と同じ定義です。対応率は橙の点のうち7.5 cm以内に青の点がある割合、RMSEはそれらの距離の二乗平均の平方根です。この走査では、正しく重なると対応率が0.7近くになり、違う位置で止まると0.3を下回りました。ただし対応率の目安は場所によって変わるので、数値だけでなく形が重なっているかを目で確かめてください。</p>
+<p class="note">二次元の走査は、点群地図を高さで切った平面図に向けて光を飛ばして作った合成データで、1 cmの雑音を足しています。1.2は三次元の点群で、点と面の距離を小さくする方法（点対平面）を使っていますが、ここでは分かりやすさのため点と点の距離を小さくしています。</p>
+</main>
+<footer>点群地図のもとの写真と距離画像：J. Sturm ほか「TUM RGB-D Benchmark」freiburg1_room（CC BY 4.0）。本書のスクリプトで作成した改変物。</footer>
+<script type="module">
+import { json, points, rng as makeRng, fmt } from './lib/core.js';
+const $ = id => document.getElementById(id);
+const room = await json('room.json');
+const cloud = await points('room-points.bin', room.points);
+
+// floor plan: 5 cm cells with points 0.3-1.0 m above the floor
+const CELL = 0.05, floor = room.floor_z_m;
+const occupied = new Set();
+let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+for (let i = 0; i < cloud.n; i++) {
+  const z = cloud.xyz[3 * i + 2] - floor;
+  if (z < 0.3 || z > 1.0) continue;
+  const x = cloud.xyz[3 * i], y = cloud.xyz[3 * i + 1];
+  occupied.add(`${Math.floor(x / CELL)},${Math.floor(y / CELL)}`);
+  minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+}
+const r = makeRng(5);
+function scan(x, y, yaw) {
+  const out = [];
+  for (let k = 0; k < 240; k++) {
+    const a = yaw + k * 2 * Math.PI / 240;
+    for (let d = 0.15; d < 4; d += 0.01) {
+      const px = x + d * Math.cos(a), py = y + d * Math.sin(a);
+      if (occupied.has(`${Math.floor(px / CELL)},${Math.floor(py / CELL)}`)) {
+        const dd = d + r.normal(0, 0.01);
+        out.push([dd * Math.cos(a - yaw), dd * Math.sin(a - yaw)]);   // in the sensor's frame
+        break;
+      }
+    }
+  }
+  return out;
+}
+const poseA = [...room.photo_xy[20], 0.3], poseB = [...room.photo_xy[24], 0.9];
+const A = scan(...poseA), B = scan(...poseB);
+const toWorld = (p, [x, y, t]) => [x + p[0] * Math.cos(t) - p[1] * Math.sin(t), y + p[0] * Math.sin(t) + p[1] * Math.cos(t)];
+const Aw = A.map(p => toWorld(p, poseA));
+
+let est, iterations, last;
+function reset() {
+  const ex = +$('ex').value / 100, ey = +$('ey').value / 100, et = +$('et').value * Math.PI / 180;
+  $('ex-v').textContent = $('ex').value; $('ey-v').textContent = $('ey').value; $('et-v').textContent = $('et').value;
+  est = [poseB[0] + ex, poseB[1] + ey, poseB[2] + et]; iterations = 0; evaluate(); draw();
+}
+function nearest(p) {
+  let best = Infinity, j = -1;
+  for (let k = 0; k < Aw.length; k++) { const d = (Aw[k][0] - p[0]) ** 2 + (Aw[k][1] - p[1]) ** 2; if (d < best) { best = d; j = k; } }
+  return [j, Math.sqrt(best)];
+}
+function evaluate() {
+  const Bw = B.map(p => toWorld(p, est));
+  const pairs = Bw.map(p => [p, ...nearest(p)]);
+  const close = pairs.filter(q => q[2] < 0.075);
+  last = { Bw, pairs };
+  $('s-it').textContent = iterations;
+  $('s-ratio').textContent = fmt(close.length / pairs.length, 3);
+  $('s-rmse').textContent = close.length ? `${fmt(100 * Math.sqrt(close.reduce((s, q) => s + q[2] ** 2, 0) / close.length), 2)} cm` : '—';
+  const dt = Math.abs(Math.atan2(Math.sin(est[2] - poseB[2]), Math.cos(est[2] - poseB[2]))) * 180 / Math.PI;
+  $('s-err').textContent = `${fmt(100 * Math.hypot(est[0] - poseB[0], est[1] - poseB[1]), 1)} cm / ${fmt(dt, 1)}°`;
+}
+function icpStep() {
+  // 遠すぎる対応は使わない。始めは50 cmまで、重なってきたら対応の距離の中央値の3倍まで絞る
+  const ds = last.pairs.map(q => q[2]).sort((a, b) => a - b);
+  const gate = Math.min(0.5, Math.max(0.1, 3 * ds[ds.length >> 1]));
+  const used = last.pairs.filter(q => q[2] < gate);
+  last.gate = gate;
+  if (used.length < 3) return false;
+  let mx = 0, my = 0, nx = 0, ny = 0;
+  for (const [p, j] of used) { mx += p[0]; my += p[1]; nx += Aw[j][0]; ny += Aw[j][1]; }
+  mx /= used.length; my /= used.length; nx /= used.length; ny /= used.length;
+  let sxx = 0, sxy = 0;
+  for (const [p, j] of used) {
+    const ax = p[0] - mx, ay = p[1] - my, bx = Aw[j][0] - nx, by = Aw[j][1] - ny;
+    sxx += ax * bx + ay * by; sxy += ax * by - ay * bx;
+  }
+  const t = Math.atan2(sxy, sxx);   // the rotation that best turns B's points onto their partners
+  const c = Math.cos(t), s = Math.sin(t);
+  const tx = nx - (c * mx - s * my), ty = ny - (s * mx + c * my);
+  const x = c * est[0] - s * est[1] + tx, y = s * est[0] + c * est[1] + ty;
+  est = [x, y, est[2] + t];
+  iterations++; evaluate(); draw();
+  return Math.hypot(tx, ty) > 1e-4 || Math.abs(t) > 1e-5;
+}
+
+const canvas = $('view'), ctx = canvas.getContext('2d');
+const pad = 0.3, scale = Math.min(canvas.width / (maxX - minX + 2 * pad), canvas.height / (maxY - minY + 2 * pad));
+const px = ([x, y]) => [(x - minX + pad) * scale, canvas.height - (y - minY + pad) * scale];
+function draw() {
+  ctx.fillStyle = '#15181b'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#2c3238';
+  for (const k of occupied) { const [i, j] = k.split(',').map(Number); const [u, v] = px([i * CELL, (j + 1) * CELL]); ctx.fillRect(u, v, CELL * scale, CELL * scale); }
+  if ($('pairs').checked) {
+    ctx.strokeStyle = 'rgba(160,160,160,.55)'; ctx.lineWidth = 1;
+    for (const [p, j, d] of last.pairs) if (d < (last.gate ?? 0.5)) { const [a, b] = px(p), [c, e] = px(Aw[j]); ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(c, e); ctx.stroke(); }
+  }
+  const dots = (pts, color) => { ctx.fillStyle = color; for (const p of pts) { const [u, v] = px(p); ctx.fillRect(u - 2.5, v - 2.5, 5, 5); } };
+  dots(Aw, '#6ea2ff'); dots(last.Bw, '#f08a4b');
+  const mark = ([x, y, t], color, label) => {
+    const [u, v] = px([x, y]); ctx.fillStyle = color; ctx.beginPath(); ctx.arc(u, v, 7, 0, 7); ctx.fill();
+    ctx.strokeStyle = color; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(u, v); ctx.lineTo(u + 22 * Math.cos(t), v - 22 * Math.sin(t)); ctx.stroke();
+    ctx.font = '15px sans-serif'; ctx.fillText(label, u + 10, v - 10);
+  };
+  mark(poseA, '#6ea2ff', 'A'); mark(est, '#f08a4b', 'B');
+}
+for (const id of ['ex', 'ey', 'et']) $(id).addEventListener('input', reset);
+$('pairs').onchange = draw;
+$('reset').onclick = reset;
+$('step').onclick = () => icpStep();
+$('run').onclick = async () => { for (let k = 0; k < 60 && icpStep(); k++) await new Promise(r => setTimeout(r, 60)); };
+reset();
+</script>
+</body>
+</html>

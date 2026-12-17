@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>脚で歩くロボット</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports": {"three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head>
+<body>
+<header class="top"><a href="index.html">← 実習の一覧</a><strong>第5部 5.4・5.5　脚で歩くロボット</strong></header>
+<main>
+<h1>犬型と人型をホールで歩かせる</h1>
+<p class="lead">物理シミュレータMuJoCoをブラウザの中で動かします。本で使ったPython版と同じ4.0.1を、MuJoCoの公式のWebAssembly版で読み込んでいます。歩く場所は、写真24枚から作ったホールの点群地図です。</p>
+<div class="tabs" id="tabs">
+  <button data-mode="gait" aria-pressed="true">犬型の足運び</button>
+  <button data-mode="dog">犬型でゴールへ（5.4）</button>
+  <button data-mode="g1">人型で机まで（5.5）</button>
+</div>
+<div class="controls" id="c-gait">
+  <label>足の振り幅 <input type="range" id="stride" min="0" max="8" value="4"> <span id="stride-v"></span> cm</label>
+</div>
+<div class="controls" id="c-dog" hidden>
+  <label>体の半径 <input type="range" id="radius" min="15" max="35" step="5" value="35"> <span id="radius-v"></span> cm</label>
+  <label>振り幅 <input type="range" id="dstride" min="1" max="8" value="7"> <span id="dstride-v"></span> cm</label>
+  <button id="pillar">柱のそばをゴールにする</button>
+</div>
+<div class="controls" id="c-g1" hidden>
+  <label>まっすぐ歩く速さ <select id="speed"><option>0.3</option><option selected>0.5</option><option>0.8</option><option>1.0</option></select> m/s</label>
+</div>
+<div class="controls">
+  <button class="primary" id="run">歩かせる</button>
+  <label>再生 <select id="rate"><option value="1">実時間</option><option value="2" selected>2倍</option><option value="4">4倍</option></select></label>
+  <label><input type="checkbox" id="follow" checked> カメラが追いかける</label>
+</div>
+<canvas id="view" width="960" height="720"></canvas>
+<p class="legend"><i style="background:#2a6ee6"></i>計画した経路 <i style="background:#f08a4b"></i>歩いた跡　（「犬型でゴールへ」では床をクリックするとゴールが変わります）</p>
+<div class="stats">
+  <div class="stat"><b id="s-state">読み込み中</b><span>状態</span></div>
+  <div class="stat"><b id="s-time">—</b><span>シミュレーションの時刻</span></div>
+  <div class="stat"><b id="s-walk">—</b><span id="s-walk-l">歩いた距離</span></div>
+  <div class="stat"><b id="s-touch">—</b><span>通れないマス・机への接触</span></div>
+</div>
+<p class="status" id="status"></p>
+
+<div id="t-gait">
+<h2>足の運び方を自分で決める</h2>
+<p>Go2は、対角の2本ずつ（左前と右後ろ、右前と左後ろ）を交互に持ち上げて歩きます。1秒に2.5歩ずつ、持ち上げている足を前へ振り、着いている足を後ろへ押します。足先の位置から、太ももとすねの長さ（どちらも21.3 cm）で関節の角度を計算し、各関節をその角度へ引き寄せる力を出します。</p>
+<p>振り幅を変えて5秒歩かせ、進んだ距離を比べてください。0 cmでは足踏みもせずに立っているだけです。本では振り幅4 cmで5秒に0.608 m進みました。このページでも同じ値になります。</p>
+</div>
+<div id="t-dog" hidden>
+<h2>ホールの地図で経路を計画して歩く</h2>
+<p>床から45 cmまでの高さに点がある10 cm角のマスと、床が写っていないマスを通れないマスにします。4.2と同じ方法で経路を計画し、次の曲がり角の方向へ向くように、左右の振り幅に差をつけて曲がります。通れないマスはMuJoCoの中に見えない箱として置き、犬が触れたら数えます。</p>
+<p>本と同じ条件（半径35 cm、振り幅7 cm）では、21.2秒・8.29 m歩いてゴールに着き、通れないマスに触れませんでした。このページでも同じ値になります。「柱のそばをゴールにする」を押して体の半径を変えると、半径35・30 cmでは経路が見つからず、25・20 cmなら24.1秒で柱に触れずに着き、15 cmにすると柱に触れます。本の表と同じ結果です。</p>
+</div>
+<div id="t-g1" hidden>
+<h2>学習済みの歩き方で机まで歩く</h2>
+<p>人型のG1は、unitree_rl_gymで学習された歩き方（方策）で歩きます。方策は、体の傾きや関節の角度と速さ、「この速さで進め、この速さで曲がれ」という指令を受け取り、50回/秒で12個の関節の目標角度を出します。このページは方策の重みをJavaScriptで計算しています。</p>
+<p>机の前の立ち位置の80 cm手前までを計画し、最後は机に向かってまっすぐ歩きます。着いたら机のほうを向いて3秒立ちます。本と同じ速さ0.5 m/sでは、17.7秒で机の前に着き、8.36 m歩き、どこにも触れませんでした。このページでも同じ値になります。速さを1.0 m/sにすると、本と同じく接触が起きます。</p>
+</div>
+<p class="note">物理の計算は本と同じMuJoCo 4.0.1です。見た目の機体は軽くするために面の数を減らしていますが、当たり判定にはMuJoCoが実際に使う凸包をそのまま使っているので、歩き方は変わりません。ブラウザやCPUが違っても、数値が最後の桁まで本と同じになるとは限りません。</p>
+</main>
+<footer>機体モデル：MuJoCo Menagerie の Unitree Go2（BSD-3-Clause, Copyright (c) Unitree Robotics）、unitree_rl_gym の G1 モデルと歩行方策（BSD-3-Clause）。ホールの写真と距離画像：J. Sturm ほか「TUM RGB-D Benchmark」freiburg2_pioneer_360（CC BY 4.0）。MuJoCo（Apache-2.0）、three.js（MIT）。</footer>
+<script type="module">
+import { json, points, plan, dist, fmt } from './lib/core.js';
+import { loadMujoco, compile, boxGeoms, go2Control, go2Home, Go2Walk, G1Walk, WalkingPolicy, g1Route, deskBox, deskGeom } from './lib/legged.js';
+import { View, robotFile } from './lib/mjview.js';
+const $ = id => document.getElementById(id);
+const status = t => $('status').textContent = t;
+
+const view = new View($('view'));
+const hall = await json('hall.json');
+const origin = hall.origin_m;
+const world = b => b.map(([a, c, d, e]) => [a + origin[0], c + origin[1], d + origin[0], e + origin[1]]);
+await view.hall(hall, await points('hall-points.bin', hall.points));
+status('MuJoCoを読み込み中…（初回は約11 MB）');
+const mj = await loadMujoco();
+const policy = new WalkingPolicy(await json('g1_walk_lstm.policy.json'), new Uint8Array(await (await fetch(new URL('./data/g1_walk_lstm.f32', location.href))).arrayBuffer()));
+status('');
+
+const START = [-2.5, 1.5, -0.6];
+const DOG_GOAL = [2.5, -2.0], PILLAR = [1.5, -3.9], STAND = [2.0, -2.0, -1.57];
+let mode = 'gait', goal = DOG_GOAL, sim = null, model = null, route = [], running = false, desk = null;
+
+function free() {
+  sim?.data?.delete(); model?.delete(); sim = null; model = null;
+}
+async function prepare() {
+  free(); running = false;
+  if (desk) { view.scene.remove(desk); desk = null; }
+  $('s-state').textContent = '準備中'; $('s-time').textContent = '—'; $('s-walk').textContent = '—'; $('s-touch').textContent = '—';
+  try {
+    if (mode === 'gait') {
+      $('s-walk-l').textContent = '前に進んだ距離';
+      await view.loadRobot('go2');
+      model = await compile(mj, robotFile('go2'), 'scene.xml', 'go2.xml');
+      const data = new mj.MjData(model);
+      mj.mj_resetDataKeyframe(model, data, 0);
+      sim = { data, home: go2Home(model, data), stride: +$('stride').value / 100 };
+      view.setLines([]); view.update(data);
+      view.aim([0, 0, 0.2], [1.2, -1.4, 0.9]);
+    } else if (mode === 'dog') {
+      $('s-walk-l').textContent = '歩いた距離';
+      const sc = { ...hall.scenes.go2, radius_m: +$('radius').value / 100 };
+      route = plan(sc, [START[0] - origin[0], START[1] - origin[1]], [goal[0] - origin[0], goal[1] - origin[1]]).map(p => [p[0] + origin[0], p[1] + origin[1]]);
+      await view.loadRobot('go2');
+      model = await compile(mj, robotFile('go2'), 'scene.xml', 'go2.xml', boxGeoms(world(sc.obstacles), 0.5));
+      sim = new Go2Walk(mj, model, route, { start: START, stride: +$('dstride').value / 100 });
+      view.update(sim.data); view.aim([START[0], START[1], 0.2], [START[0] - 2.2, START[1] + 2.0, 2.4]);
+    } else {
+      $('s-walk-l').textContent = '歩いた距離';
+      const sc = hall.scenes.g1;
+      route = g1Route(sc, origin, START, STAND);
+      await view.loadRobot('g1');
+      const box = deskBox(STAND);
+      model = await compile(mj, robotFile('g1'), 'scene.xml', 'g1_12dof.xml', boxGeoms(world(sc.obstacles), 1.0) + deskGeom(box));
+      desk = view.box(box, 0.72, 0x8c6b4d);
+      sim = new G1Walk(mj, model, policy, route, { start: START, stand: STAND, speed: +$('speed').value });
+      view.update(sim.data); view.aim([START[0], START[1], 0.6], [START[0] - 2.5, START[1] + 2.0, 2.6]);
+    }
+    if (mode !== 'gait') view.setLines([{ points: [START, ...route], color: 0x2a6ee6 }]);
+    if (mode !== 'gait') view.marker(mode === 'g1' ? STAND : goal, 0xf08a4b);
+    $('s-state').textContent = '待機中'; status('');
+  } catch (e) {
+    $('s-state').textContent = '経路なし';
+    status(`経路が見つかりません（${e.message}）。体の半径を小さくするか、別の場所をクリックしてください。`);
+    view.setLines([]); view.marker(goal, 0xf08a4b);
+  }
+}
+
+$('run').onclick = async () => { await prepare(); if (sim) running = true; };
+$('follow').onchange = () => view.follow = $('follow').checked;
+for (const id of ['stride', 'radius', 'dstride']) $(id).addEventListener('input', () => { $(`${id}-v`).textContent = $(id).value; });
+for (const id of ['stride', 'radius', 'dstride', 'speed']) $(id).addEventListener('change', prepare);
+$('pillar').onclick = () => { goal = PILLAR; prepare(); };
+$('view').addEventListener('click', e => {
+  if (mode !== 'dog') return;
+  const p = view.floorAt(e); if (!p) return;
+  if (!view._down || Math.hypot(e.clientX - view._down[0], e.clientY - view._down[1]) > 4) return;
+  goal = p; prepare();
+});
+$('view').addEventListener('pointerdown', e => view._down = [e.clientX, e.clientY]);
+for (const b of document.querySelectorAll('#tabs button')) b.onclick = () => {
+  for (const o of document.querySelectorAll('#tabs button')) o.setAttribute('aria-pressed', o === b);
+  mode = b.dataset.mode;
+  for (const m of ['gait', 'dog', 'g1']) { $(`c-${m}`).hidden = m !== mode; $(`t-${m}`).hidden = m !== mode; }
+  goal = DOG_GOAL; prepare();
+};
+['stride', 'radius', 'dstride'].forEach(id => $(`${id}-v`).textContent = $(id).value);
+
+let lastFrame = performance.now();
+function frame(now) {
+  const wall = Math.min(0.05, (now - lastFrame) / 1000); lastFrame = now;
+  if (running && sim && model) {
+    const dt = model.opt.timestep;
+    let steps = Math.round(wall * +$('rate').value / dt);
+    const t0 = performance.now();
+    if (mode === 'gait') {
+      // 本と同じく round(5 / timestep) 回だけ進める（時刻の浮動小数点の比較だと1回多くなることがある）
+      const total = Math.round(5 / dt);
+      sim.count ??= 0;
+      while (steps-- > 0 && sim.count < total && performance.now() - t0 < 40) { go2Control(model, sim.data, sim.home, sim.stride); mj.mj_step(model, sim.data); sim.count++; }
+      $('s-walk').textContent = `${fmt(sim.data.qpos[0], 3)} m`;
+      if (sim.count >= total) { running = false; $('s-state').textContent = sim.data.qpos[2] > 0.17 ? '5秒歩いた' : '転んだ'; }
+      else $('s-state').textContent = '歩行中';
+    } else {
+      while (steps-- > 0 && !sim.done && sim.data.time < (mode === 'dog' ? 90 : 60) && performance.now() - t0 < 40) sim.step();
+      const over = sim.done || sim.data.time >= (mode === 'dog' ? 90 : 60);
+      $('s-walk').textContent = `${fmt(sim.walked(), 2)} m`;
+      $('s-touch').textContent = sim.bumps ? 'あり' : 'なし';
+      view.setLines([{ points: [START, ...route], color: 0x2a6ee6 }, { points: [...sim.trace, [sim.data.qpos[0], sim.data.qpos[1]]], color: 0xf08a4b }]);
+      view.marker(mode === 'g1' ? STAND : goal, 0xf08a4b);
+      if (over) {
+        running = false;
+        if (mode === 'dog') $('s-state').textContent = sim.reached ? `到着 ${fmt(sim.data.time, 1)} 秒` : '時間切れ';
+        else $('s-state').textContent = sim.arrivedAt !== null ? `到着 ${fmt(sim.arrivedAt, 1)} 秒` : '時間切れ';
+      } else $('s-state').textContent = mode === 'g1' ? { walk: '歩行中', turn: '向きを変えている', stop: '立っている' }[sim.phase] : '歩行中';
+    }
+    $('s-time').textContent = `${fmt(sim.data.time, 1)} 秒`;
+    view.update(sim.data);
+  }
+  view.render();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+prepare();
+</script>
+</body>
+</html>
