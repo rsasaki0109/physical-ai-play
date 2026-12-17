@@ -29,17 +29,19 @@
     <p>手本の運転を集め、小さなニューラルネットをブラウザの中で学習させて走らせます。</p></a>
   <a class="card" href="legged.html"><div class="part">第5部 5.4・5.5</div><h3>犬型と人型をホールで歩かせる</h3>
     <p>MuJoCoをブラウザで動かし、Go2とG1を写真から作ったホールで歩かせます。</p></a>
+  <a class="card" href="pick.html"><div class="part">第5部 5.6</div><h3>人型の手で箱を取る</h3>
+    <p>手の付いたG1が机の上の箱を両手で挟んで持ち上げます。箱の幅や位置、重さを変えて失敗の境目を探します。</p></a>
 </div>
 
 <h2>本との違い</h2>
 <p>第5部は本と同じMuJoCo 4.0.1を使っていて、本と同じ条件なら同じ結果になります。第4部の二輪ロボットは、本ではシミュレータRNEで動かしていますが、ここでは簡単な運動モデルに置き換えているので、走る距離や時間は本と少し違います。第1部と第2部の後半は、考え方を試すための練習用のデータです。それぞれのページの末尾に、何が本と同じで何が違うかを書きました。</p>
 <p>ページのもとになったデータは、本の読者用ZIPと同じ写真から、このサイトのリポジトリの <code>tools/site_maps.py</code> と <code>tools/site_robots.py</code> で作りました。</p>
-<p class="note">PCのChrome、Edge、Firefox、Safariの最近の版を想定しています。第5部は初回にMuJoCo（約11 MB）を読み込みます。</p>
+<p class="note">PCのChrome、Edge、Firefox、Safariの最近の版を想定しています。第5部は初回にMuJoCo（約11 MB）と機体モデル（2〜7 MB）を読み込みます。</p>
 </main>
 <footer>
 写真と距離画像：J. Sturm ほか「TUM RGB-D Benchmark」freiburg1_room、freiburg2_pioneer_360（CC BY 4.0）。点群地図は本書のスクリプトで作成した改変物。<br>
 衛星の観測データ：出典 国土地理院ウェブサイト（https://terras.gsi.go.jp/）。RTKLIBの試験データに含まれる電子基準点の観測データを、TechBookStudio 編集部が加工して作成。<br>
-機体モデル：MuJoCo Menagerie の Unitree Go2、unitree_rl_gym の G1 モデルと歩行方策（いずれも BSD-3-Clause, Copyright (c) Unitree Robotics）。ライセンス全文は <code>data/robots/*/LICENSE</code> と <code>data/LICENSE.unitree_rl_gym</code>。<br>
+機体モデル：MuJoCo Menagerie の Unitree Go2と手付きのG1、unitree_rl_gym の G1 モデルと歩行方策（いずれも BSD-3-Clause, Copyright (c) Unitree Robotics）。ライセンス全文は <code>data/robots/*/LICENSE</code> と <code>data/LICENSE.unitree_rl_gym</code>。<br>
 ライブラリ：MuJoCo（Apache-2.0、Google DeepMind）、three.js（MIT）。いずれも jsDelivr から読み込みます。
 </footer>
 </body>

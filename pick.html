@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>人型の手で箱を取る</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports": {"three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head>
+<body>
+<header class="top"><a href="index.html">← 実習の一覧</a><strong>第5部 5.6　人型の手で箱を取る</strong></header>
+<main>
+<h1>人型の手で箱を取る</h1>
+<p class="lead">5.5で机の前に着いたG1が、机の上の箱を両手で左右から挟んで持ち上げます。物理の計算は本と同じMuJoCo 4.0.1で、手の付いたG1はMuJoCo Menagerieのモデルです。ロボットは「箱は幅20 cmで、自分の正面にある」と思って手を動かします。スライダーで変わるのは本物の箱だけです。</p>
+<div class="controls">
+  <label>本物の幅と見積もりの差 <input type="range" id="width" min="-10" max="10" value="0"> <span id="width-v"></span> cm</label>
+  <label>本物の箱を左へずらす <input type="range" id="offset" min="0" max="14" value="0"> <span id="offset-v"></span> cm</label>
+  <label>重さ <select id="mass"><option selected>0.3</option><option>1</option><option>2</option><option>3</option><option>5</option></select> kg</label>
+  <label><input type="checkbox" id="com" checked> 重心のずれを足首に返す</label>
+</div>
+<div class="controls">
+  <button class="primary" id="run" disabled>持ち上げさせる</button>
+  <label>再生 <select id="rate"><option value="1" selected>実時間</option><option value="2">2倍</option><option value="4">4倍</option></select></label>
+</div>
+<canvas id="view" width="960" height="720"></canvas>
+<p class="legend">ドラッグで回転、ホイールで拡大・縮小。ホールの点群は5.5と同じで、ロボットは5.5の立ち位置に立っています。</p>
+<div class="stats">
+  <div class="stat"><b id="s-state">読み込み中</b><span>いまの手順</span></div>
+  <div class="stat"><b id="s-time">—</b><span>シミュレーションの時刻</span></div>
+  <div class="stat"><b id="s-lift">—</b><span>箱が上がった高さ</span></div>
+  <div class="stat"><b id="s-stand">—</b><span>腰の高さ（立っているか）</span></div>
+</div>
+<p class="status" id="status"></p>
+
+<h2>手の動かし方</h2>
+<p>脚の関節は立った姿勢の角度に保ち、足首だけは胴体の傾きと、重心が足の真上から前後にどれだけずれているかを測って角度を直します。手の動きは人が次の手順で決めました。</p>
+<ol>
+  <li>両手を箱の上15 cmへ上げる。手のひらは内側へ向け、指先は前へ向ける（3秒）</li>
+  <li>箱の両脇の、手のひらと箱の間が5 cmほど空くところへ手を下ろす（1.5秒）</li>
+  <li>手を箱に触れる位置より3〜4 cm内側へ動かそうとして挟む（1秒）</li>
+  <li>挟んだまま15 cm持ち上げ（1.5秒）、2秒保つ</li>
+</ol>
+<p>手順で決めるのは手のひらの位置と向きだけです。それを実現する腕の7関節の角度は、逆運動学（IK）で求めます。関節角を少し変えると手がどれだけ動くか（ヤコビ行列）をMuJoCoで計算し、目標とのずれが減る向きに関節角を直す計算を繰り返します。手の目標を箱の内側に置くので、手は箱に押し戻されて目標まで行けず、その分だけ関節のモーターが押し続けます。これが箱を挟む力です。</p>
+
+<h2>試すこと</h2>
+<p>本の表と同じ条件で試すと、持ち上がるかどうかは本と同じになります。</p>
+<table>
+  <tr><th>変えたもの</th><th>このページ</th><th>本</th></tr>
+  <tr><td>そのまま（0.3 kg）</td><td>12 cm持ち上げた</td><td>12 cm</td></tr>
+  <tr><td>本物が6 cm細い</td><td>10 cm持ち上げた</td><td>10 cm</td></tr>
+  <tr><td>本物が7 cm細い</td><td>手が届かず持ち上がらない</td><td>同じ</td></tr>
+  <tr><td>本物が4 cm太い</td><td>持ち上げた</td><td>同じ</td></tr>
+  <tr><td>本物が8 cm太い</td><td>2 cmほどしか上がらない</td><td>4.5 cm</td></tr>
+  <tr><td>左に8 cmずれている</td><td>中央へ押し寄せて持ち上げた</td><td>同じ</td></tr>
+  <tr><td>左に10 cmずれている</td><td>持ち上がらない</td><td>同じ</td></tr>
+  <tr><td>左に12 cmずれている</td><td>箱が机から落ちた</td><td>同じ</td></tr>
+  <tr><td>2 kg、3 kg</td><td>持ち上げた（3 kgで8 cm）</td><td>同じ</td></tr>
+  <tr><td>5 kg</td><td>持ち上がらない</td><td>同じ</td></tr>
+  <tr><td>重心を足首に返さない</td><td>腕を上げた時点で後ろに倒れた</td><td>同じ</td></tr>
+</table>
+<p>細いほうへの誤差は6 cmまで許され、7 cmで失敗します。手を押し込む量は3〜4 cmなので、本物がそれより細いと、手は箱に触れないまま目標に着き、挟む力が生まれません。失敗する条件では箱がどう滑るかが細かな計算の差で変わるので、8 cm太いときの高さや、落ちた箱の位置は本と少し違います。</p>
+<p class="note">当たり判定には、MuJoCoが実際に使う凸包をそのまま使っています。見た目の機体は軽くするために面の数を減らしています。</p>
+</main>
+<footer>
+機体モデル：MuJoCo Menagerie の Unitree G1（手付き、BSD-3-Clause, Copyright (c) Unitree Robotics）。ライセンス全文は <code>data/robots/g1hands/LICENSE</code>。ホールの写真と距離画像：J. Sturm ほか「TUM RGB-D Benchmark」freiburg2_pioneer_360（CC BY 4.0）。点群地図は本書のスクリプトで作成した改変物。MuJoCo（Apache-2.0）、three.js（MIT）。
+</footer>
+<script type="module">
+import { json, points, fmt } from './lib/core.js';
+import { loadMujoco } from './lib/legged.js';
+import { View, robotFile } from './lib/mjview.js';
+import { buildPick, Pick, DESK_X, DESK_TOP } from './lib/pick.js';
+const $ = id => document.getElementById(id);
+const status = t => $('status').textContent = t;
+const STAND = [2.0, -2.0, -1.57];   // the stand point of 5.5
+const PHASE = { stand: '立って待つ', raise: '① 手を上げる', open: '② 箱の両脇へ下ろす', squeeze: '③ 挟む', lift: '④ 持ち上げる', hold: '④ 保つ', done: '終わり' };
+
+const view = new View($('view'));
+view.follow = false;
+const hall = await json('hall.json');
+await view.hall(hall, await points('hall-points.bin', hall.points));
+status('MuJoCoと機体モデルを読み込み中…（初回は約18 MB）');
+const mj = await loadMujoco();
+await view.loadRobot('g1hands');
+view.place(STAND[0], STAND[1], STAND[2]);
+view.robotBox([0.24, 0.70, DESK_TOP], 0x8c6b4d, null, [DESK_X + 0.08, 0, DESK_TOP / 2]);
+// the book's camera: looking at (0.2, 0, 0.56) from azimuth 290°, elevation -22°, 2.05 m away
+const at = (x, y, z) => [STAND[0] + x * Math.cos(STAND[2]) - y * Math.sin(STAND[2]), STAND[1] + x * Math.sin(STAND[2]) + y * Math.cos(STAND[2]), z];
+const az = 290 * Math.PI / 180, el = -22 * Math.PI / 180, d = 2.05;
+view.aim(at(0.2, 0, 0.56), at(0.2 - d * Math.cos(el) * Math.cos(az), -d * Math.cos(el) * Math.sin(az), 0.56 - d * Math.sin(el)));
+status('');
+
+let built = null, sim = null, running = false, boxMesh = null;
+async function prepare() {
+  running = false;
+  if (sim) { sim.data.delete(); sim.model.delete(); sim = null; }
+  for (const id of ['width', 'offset']) $(`${id}-v`).textContent = $(id).value;
+  built = await buildPick(mj, robotFile('g1hands'), { widthError: +$('width').value / 100, offset: +$('offset').value / 100, mass: +$('mass').value });
+  sim = new Pick(mj, built, { useCom: $('com').checked });
+  if (boxMesh) boxMesh.parent.removeFromParent();
+  boxMesh = view.robotBox(built.size, 0xe6661a, built.boxBody);
+  view.update(sim.data);
+  $('s-state').textContent = '待機中'; $('s-time').textContent = '—'; $('s-lift').textContent = '—'; $('s-stand').textContent = '—';
+  $('run').disabled = false;
+}
+for (const id of ['width', 'offset']) $(id).addEventListener('input', () => { $(`${id}-v`).textContent = $(id).value; });
+for (const id of ['width', 'offset', 'mass', 'com']) $(id).addEventListener('change', prepare);
+$('run').onclick = async () => { if (sim?.phase !== 'stand' || sim.data.time > 0) await prepare(); running = true; };
+await prepare();
+
+let last = performance.now();
+function frame(now) {
+  const wall = Math.min(0.05, (now - last) / 1000); last = now;
+  if (running && sim) {
+    let steps = Math.round(wall * +$('rate').value / sim.model.opt.timestep);
+    const t0 = performance.now();
+    let more = true;
+    while (steps-- > 0 && (more = sim.step()) && performance.now() - t0 < 40) {}
+    if (!more) {
+      running = false;
+      const r = sim.result();
+      $('s-state').textContent = r.held ? '持ち上げた' : r.standing_at_end ? (r.box_lifted_m < -0.3 ? '箱が机から落ちた' : '持ち上がらない') : '倒れた';
+    } else $('s-state').textContent = PHASE[sim.phase];
+    $('s-time').textContent = `${fmt(sim.data.time, 1)} 秒`;
+    $('s-lift').textContent = `${fmt(100 * sim.lifted, 1)} cm`;
+    $('s-stand').textContent = `${fmt(sim.data.qpos[2], 2)} m` + (sim.data.qpos[2] > 0.65 ? '' : '（倒れた）');
+  }
+  if (sim) view.update(sim.data);
+  view.render();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

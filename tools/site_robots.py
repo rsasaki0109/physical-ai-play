@@ -1,4 +1,4 @@
-"""Export the Go2 and G1 models for the browser labs in docs/play/.
+"""Export the Go2 and G1 models (walking G1, and Menagerie's G1 with hands) for the browser labs in docs/play/.
 
     python site_robots.py MENAGERIE RLGYM OUT
 
@@ -22,6 +22,7 @@ ROBOTS = {
     # name: (folder, scene file, model file)
     "go2": ("unitree_go2", "scene.xml", "go2.xml"),
     "g1": ("resources/robots/g1_description", "scene.xml", "g1_12dof.xml"),
+    "g1hands": ("unitree_g1", "scene_with_hands.xml", "g1_with_hands.xml"),   # 5.6, from Menagerie
 }
 
 
@@ -103,7 +104,7 @@ def main():
     parser.add_argument("--faces", type=int, default=1500, help="faces kept per visual mesh")
     args = parser.parse_args()
     for name, (folder, scene, model_file) in ROBOTS.items():
-        source = (args.menagerie if name == "go2" else args.rlgym) / folder
+        source = (args.menagerie if folder.startswith("unitree_") else args.rlgym) / folder
         out = args.out / name
         model = hull_model(source, scene, model_file, out)
         entries, blob = visuals(model, args.faces)
